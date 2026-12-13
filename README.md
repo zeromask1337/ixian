@@ -82,7 +82,7 @@ kill yt-dlp/ffmpeg process groups, then remove temp dirs.
 | `url` | **required** video URL; must be `http(s)` and match a supported platform host |
 | `platform` | optional override: `youtube`, `x`, `instagram`, `tiktok` (otherwise detected from the URL). The URL must still belong to that platform |
 | `mode` | `video` (default) or `audio`; audio extracts m4a (`audio/mp4`) |
-| `quality` | `best` (default), `1080`, `720`, `480`, or `data`; mapped server-side to a height cap |
+| `quality` | `best` (default), `1080`, `720`, `480`, or `data` (single stream up to 480p). Every fallback honors the chosen cap. The request fails if no format qualifies |
 | `container` | `mp4` (default) or `webm`; sets `--merge-output-format` |
 | `item` | playlist item to return, 1-based (default `1`) |
 | `format` | optional yt-dlp format selector; overrides `quality` (advanced escape hatch) |
@@ -205,7 +205,7 @@ The cookie parameter accepts either:
 For Playwright exports, join the cookie array into a header string:
 ``cookies.map(c => `${c.name}=${c.value}`).join("; ")``.
 
-Cookies (request or [store](#cookie-store)) are written atomically to a `0600` temp file, passed to yt-dlp via `--cookies`, and deleted with the download after the response is sent. They are never logged.
+ixian resolves cookies from the request or [store](#cookie-store) once, writes the selected jar to a private `0600` file and passes it to yt-dlp via `--cookies`. The temporary jar is removed when yt-dlp finishes. Completed jobs retain the media and status, without the request body or cookie jar.
 
 ### Cookie store
 
@@ -239,18 +239,26 @@ curl -X DELETE http://127.0.0.1:3000/cookies/youtube
 
 ### Cache
 
-Downloads are cached on disk. The key is
-`SHA-256(platform + normalized URL + format + mode/quality/container/item + embed/sponsorblock/compatibility + cookie fingerprint)`, so tracking
-params, `youtu.be`/`twitter.com` aliases and query order do not cause duplicate
-downloads, while audio, quality presets, containers, playlist items, embeds,
-SponsorBlock and QuickTime compatibility each get their own entry. Requests that
-send cookies are cached under a hash of the cookies, never the cookie contents;
-cookies auto-loaded from the [cookie store](#cookie-store) are part of the key too.
+Downloads use a disk cache by default. The SHA-256 key covers the platform, normalized URL,
+resolved yt-dlp selector, output mode and container, playlist item, embeds, SponsorBlock,
+QuickTime compatibility and a fingerprint of the exact cookie jar passed to yt-dlp. An
+explicit `format` replaces `quality`. Audio extraction ignores video presets. The key
+format has changed to v2. Earlier entries still count towards the byte budget and age out
+through TTL or LRU eviction. The first request for each v2 key downloads a fresh copy.
 
-Cache hits are served through `tower-http`'s `ServeFile`, so `Range`,
-`If-None-Match`, `ETag` and `HEAD` work on both cache hits and misses. Concurrent
-requests for the same key share one yt-dlp process. Entries are evicted least
-recently used once `CACHE_MAX_BYTES` is exceeded.
+With caching enabled, matching synchronous requests and jobs wait for the same producer
+without occupying download slots. A successful cache publication satisfies all waiters.
+If the producer fails, is cancelled or cannot cache the file, the next waiter can retry.
+`Range`, `HEAD`, `ETag` and `If-None-Match` work for downloads and completed job files.
+Clearing the cache leaves completed jobs available until their own expiry.
+
+Each process needs its own `IXIAN_CACHE_DIR`. If the directory is locked by another
+instance or cannot be opened, ixian logs a warning and continues with caching disabled.
+At startup it scans valid objects once and builds the size, creation time and LRU indexes.
+Hits update recency in memory. A background task persists changes every 30 seconds and
+on graceful shutdown. A crash can lose recent touches. `CACHE_TTL` is measured from
+creation. Expired objects are rejected on lookup and pruned during maintenance.
+`CACHE_MAX_BYTES` limits indexed media bytes. Oversized files bypass the cache.
 
 ```sh
 curl 'http://127.0.0.1:3000/cache/stats'
@@ -268,7 +276,7 @@ platform checks.
 ```json
 {
   "status": "ok",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "ytdlp_version": "2026.10.26",
   "active_jobs": 0,
   "cache_bytes": null,
@@ -277,13 +285,15 @@ platform checks.
 }
 ```
 
-`cache_bytes` is the current disk-cache size (caching is on by default; `null` when
-`IXIAN_CACHE_DIR=off`); `disk_free_bytes` is `null` where the OS does not expose it. Every
-response carries an `x-request-id` header (an incoming one is preserved) and logs include it.
+`ytdlp_version` is checked once at startup with a five-second timeout. It stays `null`
+if the probe fails. Restart the server to refresh it after upgrading yt-dlp.
+`cache_bytes` comes from the in-memory index and is `null` when the cache is disabled.
+`disk_free_bytes` is `null` where the OS does not expose it. Every response carries an
+`x-request-id` header (an incoming one is preserved) and logs include it.
 
 ### Response
 
-- Success: the media file itself (`content-disposition: attachment`, `x-ixian-platform`, `Cache-Control: private`, `ETag`, `Accept-Ranges: bytes`); cache hits also answer `Range`, `HEAD` and `If-None-Match` (`304`). `inline=1` (or `"inline": true` in JSON) switches to `content-disposition: inline` for browser playback. Audio mode always returns `content-type: audio/mp4`. Temp files are cleaned up after streaming.
+- Success: the media file itself (`content-disposition: attachment`, `x-ixian-platform`, `Cache-Control: private`, `ETag`, `Accept-Ranges: bytes`); cache hits also answer `Range`, `HEAD` and `If-None-Match` (`304`). `inline=1` (or `"inline": true` in JSON) switches to `content-disposition: inline` for browser playback. Audio mode always returns `content-type: audio/mp4`. The server opens the finished file before streaming and releases the download slot, so a slow client can keep reading while another download runs.
 - Errors: JSON `{ "error": "...", "code": 404, "hint": "..." }`; `code` mirrors the HTTP status. Request validation uses `400` (bad request, including cookies on `GET` and URLs outside the platform allowlist), `401` (cookie write or cache admin without a valid `IXIAN_TOKEN`), `404`, `405`, `413` (cookie too large), `429` (too many concurrent downloads), `500`, `503` (shutting down). yt-dlp stderr is classified into `400` (bad URL/format), `401` (login/cookies), `403` (private/members-only), `404` (deleted/unavailable), `429` (rate limited by the platform), `451` (geo-blocked), `504` (timeout), with `502` for unclassified failures.
 
 ### Limits
@@ -303,9 +313,17 @@ yt-dlp runs with `--socket-timeout 10` and `--retries 3`. The URL is passed afte
 `--`, so a leading dash can never be parsed as a yt-dlp option. A `platform`
 override never bypasses the host allowlist, and the URL must use `http` or `https`.
 
-Each download runs in its own process group; a timeout or client disconnect kills
-yt-dlp and its ffmpeg children. The temp directory is created `0700` and the
-cookie jar `0600` (both atomically).
+`timeout_ms` covers yt-dlp and any QuickTime probing and conversion together.
+For synchronous requests it also covers waiting for the same cache key.
+Jobs begin their execution budget after queueing. Streaming the response uses no
+download slot or execution budget. On Unix, cancellation, timeout, shutdown or
+a disconnected synchronous client terminates the current child process group.
+
+Each download uses a private `0700` directory under `$TMPDIR/ixian-work`. A lock on
+a marker file protects it during downloads and while a job owns the file. At startup
+ixian removes unlocked, marked orphans. Hourly cleanup requires an age of at least
+one hour. Other directories, including unmarked temporary directories left by older
+versions, are left alone. Review any legacy leftovers manually before removing them.
 
 ## Apple Shortcut
 
@@ -317,9 +335,12 @@ Install the latest signed build from [GitHub Releases](https://github.com/zeroma
 
 By default it asks for the server URL and the Cloudflare Access service token (`CF-Access-Client-Id` / `CF-Access-Client-Secret`) on import, so no secrets live in the file. Keep the token in a password manager or keychain, not in git.
 
-Shortcuts drops the body of non-2xx responses, which used to turn every yt-dlp failure into a generic "server not responding" alert. Requests from a shortcut client (`Shortcuts/...` or `BackgroundShortcutRunner/...`) therefore get the normal error JSON with status `200`; `code` still carries the real status. Any other client can ask for the same with `?soft=1`.
+Shortcuts drops the body of non-2xx responses. Shortcut clients, requests with a
+`CF-Access-Client-Id` header and requests with `?soft=1` receive JSON errors with
+status `200` and the original status in `code`. File responses preserve conditional
+and range statuses such as `304` and `416`.
 
-`src/bin/build-shortcut.rs` generates and signs a new build (macOS only: needs `plutil` + `shortcuts sign`, and an iCloud login for public signing):
+`src/bin/build-shortcut.rs` builds and signs the shortcut on macOS using `plutil` and `shortcuts sign`. Public signing also requires an iCloud login.
 
 ```sh
 cargo run --bin build-shortcut        # -> target/ixian.shortcut
@@ -355,7 +376,7 @@ Flow: share a link (or copy one and run from the menu bar) -> choose **Best / 72
 | `MAX_CONCURRENT` | `4` | maximum downloads running at once, sync and async jobs combined |
 | `MAX_QUEUE` | `32` | maximum async jobs waiting for a download slot |
 | `JOB_TTL_MS` | `3600000` | how long finished jobs/files are kept |
-| `TMPDIR` | `/tmp` | temp dir for downloads (stale `ixian-*` dirs are reaped at boot and hourly) |
+| `TMPDIR` | `/tmp` | parent of the private `ixian-work` directory and the default cache |
 | `FFMPEG_PATH` | `ffmpeg` | ffmpeg binary for `compatibility=quicktime` |
 | `FFPROBE_PATH` | `ffprobe` | ffprobe binary used to detect codecs |
 | `IXIAN_SHUTDOWN_GRACE_MS` | `15000` | hard limit for draining connections after `SIGTERM` |
@@ -370,11 +391,11 @@ Flow: share a link (or copy one and run from the menu bar) -> choose **Best / 72
 
 ## Notes
 
-- The whole server is one file (`src/main.rs`) built on `axum`, `tokio::process` and `tokio::fs`; the only external runtime dependencies are `yt-dlp` and `ffmpeg`.
+- `src/main.rs` starts the service and coordinates shutdown. HTTP routes live in `src/api/`. The request, cookies and jobs modules handle validation, credential resolution and queueing. Both download paths use the executor in `src/download/`, the disk index in `src/cache/` and scratch leases in `src/scratch.rs`.
 - The default format prefers H.264/AAC so files play in QuickTime. Instagram's 1080p DASH formats are VP9 (and YouTube's 4K is VP9/AV1) which QuickTime cannot decode — pass `"format": "bv*+ba/b"` to fetch those (playable in VLC/ffmpeg) and `"compatibility": "quicktime"` to get an H.264/AAC MP4 back. `quality` caps height server-side; `format` is the advanced escape hatch and wins over `quality`.
 - Playlists are disabled (`--no-playlist` plus `--playlist-items N`): one URL yields one file. `item=N` picks the Nth video; by default the linked post's first video is returned, not the quoted/original one.
-- Downloads are staged in a unique temp directory. With caching enabled the media is hard-linked/copied into `IXIAN_CACHE_DIR` and served from there; without a cached copy the temp file is streamed and then deleted. Async jobs keep their finished file in a private job directory until it expires (`JOB_TTL_MS`) and populate the same cache. There is no server idle timeout, so large files can stream for as long as the client reads them.
-- On `SIGTERM`/`SIGINT` the server stops accepting, cancels in-flight downloads, kills yt-dlp/ffmpeg process groups, and removes temp dirs; connections get up to `IXIAN_SHUTDOWN_GRACE_MS` to drain. Stale `ixian-*` dirs from a crash are removed at boot and hourly (active jobs are never touched).
+- Jobs retain a private file for `JOB_TTL_MS`. ixian uses hard links when possible and copies across filesystems.
+- On `SIGTERM` or `SIGINT` the server stops accepting requests and cancels in-flight work. Connections get up to `IXIAN_SHUTDOWN_GRACE_MS` to drain.
 - Instagram: some networks drop TLS for `*.instagram.com` and geo-picked CDN edges. Two bundled yt-dlp plugins work around that:
   - `ixian_net` connects to Meta with a decoy SNI (`IXIAN_SNI`) while verifying the certificate against the real host.
   - `ixian_ig` rewrites media URLs to the shared `scontent.cdninstagram.com` endpoint (`IXIAN_IG_CDN_HOST`).
@@ -384,9 +405,9 @@ Flow: share a link (or copy one and run from the menu bar) -> choose **Best / 72
 
 ## CI
 
-`.github/workflows/ci.yml` runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and
-`cargo test` on pushes to `master` and every pull request. The release/publish path is unchanged:
-[`publish-image.yml`](.github/workflows/publish-image.yml) still owns multi-arch GHCR publishing.
+[CI](.github/workflows/ci.yml) runs Rust formatting, Clippy, unit and HTTP tests, then
+the bundled plugin and loopback tests with the Dockerfile's yt-dlp pin on pushes and pull
+requests. [Publish image](.github/workflows/publish-image.yml) handles multi-arch GHCR publishing.
 
 [`bump-ytdlp.yml`](.github/workflows/bump-ytdlp.yml) runs daily, compares the Dockerfile's pinned
 `YTDLP_VERSION` with PyPI, and opens a PR when a newer yt-dlp exists.
@@ -394,13 +415,43 @@ Flow: share a link (or copy one and run from the menu bar) -> choose **Best / 72
 ## Tests
 
 ```sh
-cargo test          # unit + HTTP integration tests (stubbed yt-dlp)
-cargo clippy --all-targets -- -D warnings
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
 ```
 
-The integration tests exercise streaming, temp-file cleanup, cookie jar generation and permissions (temp dir `0700`, jar `0600`), cookie store auto-load/override/atomic write, URL/platform allowlist checks, GET cookie rejection, timeout aliases and caps, concurrency (`429`), stderr/output-size caps, `--` argument termination, process-group kills (timeout and cancellation), yt-dlp failures and bounded pipe drains without touching the network. Preset tests cover audio extraction, quality/container selectors, playlist `item`, `/info` trimming and playlist entry selection, and classified `{code, hint}` errors. Cache tests cover hit/miss, URL normalization, `Range`, `HEAD`, `304`, concurrent same-key dedupe, LRU eviction and admin auth. Job tests cover progress, queueing and cancellation, process-group cleanup, `Range`/`HEAD` on finished files, TTL expiry and cache sharing. Unit tests cover `/healthz`, option parsing (`embed`/`sponsorblock`/`compatibility`) and the orphan-temp-dir reaper.
+The Rust suite uses local process stubs to cover the HTTP contract, subprocess cleanup,
+queueing, shared downloads, cache recovery and eviction, and scratch ownership.
 
-Smoke-tested end to end against public media (2026-10-27):
+Run the Python tests with the pinned yt-dlp version in an isolated environment using [uv](https://docs.astral.sh/uv/).
+
+```sh
+cargo build --locked --bin ixian
+version=$(sed -n 's/^ARG YTDLP_VERSION=//p' Dockerfile)
+uv run --no-project --isolated --with "yt-dlp==$version" python -m unittest discover -s tests -v
+```
+
+The integration test substitutes a loopback URL after validation, runs yt-dlp with the
+server's real arguments, pauses the transfer to verify progress, and compares the returned
+bytes for jobs and synchronous requests. The plugin tests use local URL and certificate
+fixtures. No platform access or credentials are required.
+
+### Cache benchmark
+
+```sh
+cargo build --release --locked --bin ixian
+python3 tests/bench_cache.py --samples 9 --entries 0 250 1000 3000
+```
+
+The script seeds a temporary cache before each startup and reports median loopback times
+in milliseconds for health, stats, misses, hits and hits started 5 ms after a health
+request. The one-byte downloader stub isolates server overhead. Startup time, real network
+transfers and transcoding are excluded. Compare release builds on the same machine using
+the same arguments.
+
+### Earlier live smoke tests
+
+These public media results were recorded on 2026-10-27.
 
 | platform | URL | result |
 | --- | --- | --- |

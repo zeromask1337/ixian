@@ -38,3 +38,15 @@ jobs:
 
       - name: Test
         run: cargo test --locked
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Test pinned yt-dlp and bundled plugins on loopback
+        run: |
+          version=$(sed -n 's/^ARG YTDLP_VERSION=//p' Dockerfile)
+          test -n "$version"
+          python -m pip install "yt-dlp==$version"
+          cargo build --locked --bin ixian
+          python -m unittest discover -s tests -v
