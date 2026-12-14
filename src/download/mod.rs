@@ -8,10 +8,10 @@ mod transcode;
 use crate::{
     cache::{cache_key, CacheEntry},
     config::Config,
-    cookies::{resolve_cookies, write_cookie_jar, COOKIE_HINT},
+    cookies::{resolve_cookies, write_cookie_jar, InstagramSession, COOKIE_HINT},
     error::{ytdlp_failure, ApiError},
     jobs::{Job, JobWorker},
-    request::{Compatibility, DownloadRequest, SponsorBlock},
+    request::{Compatibility, DownloadRequest, Platform, SponsorBlock},
     scratch::Scratch,
 };
 use axum::http::StatusCode;
@@ -31,6 +31,22 @@ use transcode::ensure_quicktime;
 
 pub(crate) const SOCKET_TIMEOUT_SECS: u64 = 10;
 pub(crate) const RETRIES: u64 = 3;
+
+fn extraction_error(output: &process::Output, platform: Platform, jar: Option<&str>) -> ApiError {
+    let mut error = ytdlp_failure(
+        &output.stderr,
+        output.status_code,
+        jar.is_some().then_some(COOKIE_HINT),
+    );
+    if platform == Platform::Instagram && error.status == StatusCode::UNAUTHORIZED {
+        // Inspect the exact jar used by this request, even if the store rotated.
+        let session = InstagramSession::from_jar(jar.unwrap_or_default());
+        // yt-dlp diagnostics may include private URLs and rejected cookie rows.
+        error.message = "Instagram requires a login to access this post.".into();
+        error.hint = Some(session.hint().into());
+    }
+    error
+}
 
 pub(crate) async fn ytdlp_version(config: &Config) -> Option<String> {
     let mut command = Command::new(&config.ytdlp);
@@ -369,7 +385,11 @@ async fn fetch(
         }
     }
     if !output.success {
-        return Err(ytdlp_failure(&output.stderr, output.status_code, hint));
+        return Err(extraction_error(
+            &output,
+            request.platform,
+            prepared.cookies.as_deref(),
+        ));
     }
     let paths = if progress {
         fs::read_to_string(dir.join("path.txt"))

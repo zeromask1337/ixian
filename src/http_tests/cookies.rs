@@ -1,5 +1,138 @@
 use super::*;
 
+async fn instagram_cookie_status(app: &Router) -> Value {
+    let (status, _, body) = request(app.clone(), Method::GET, "/cookies", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!String::from_utf8_lossy(&body).contains("secret"));
+    let list: Value = serde_json::from_slice(&body).unwrap();
+    list["cookies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["platform"] == "instagram")
+        .unwrap()
+        .clone()
+}
+
+#[tokio::test]
+async fn instagram_import_rejects_anonymous_and_expired_replacements() {
+    let harness = Harness::new("");
+    let cookies = TempDir::new().unwrap();
+    let dir = cookies.path().join("store");
+    let app = app(harness.config_with_cookie_store(Duration::from_secs(30), dir.clone(), None));
+    let put = |body: &str| {
+        request(
+            app.clone(),
+            Method::PUT,
+            "/cookies/instagram",
+            Some(body.into()),
+        )
+    };
+    let jar = "# Netscape HTTP Cookie File\n#HttpOnly_.instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tkept-secret\n";
+    assert_eq!(put(jar).await.0, StatusCode::OK);
+    for bad in [
+        "Cookie: csrftoken=other-secret",
+        "sessionid=; mid=other-secret",
+        ".instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tother-secret",
+        "# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t1\tsessionid\tother-secret",
+        "# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\tinvalid\tsessionid\tother-secret",
+        "# Netscape HTTP Cookie File\n.example.org\tTRUE\t/\tTRUE\t0\tsessionid\tother-secret",
+        "# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/other\tTRUE\t0\tsessionid\tother-secret",
+    ] {
+        let (status, _, body) = put(bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let text = String::from_utf8(body).unwrap();
+        assert!(text.contains("sessionid"));
+        assert!(!text.contains("secret"));
+        assert_eq!(stdfs::read_to_string(dir.join("instagram.txt")).unwrap(), jar);
+    }
+
+    assert_eq!(
+        instagram_cookie_status(&app).await["session_cookie"],
+        "present"
+    );
+}
+
+#[tokio::test]
+async fn instagram_login_failure_explains_the_missing_session_and_recovers_on_rotation() {
+    // A cookie file from a signed-out browser still has a CSRF cookie.
+    let harness = Harness::new(
+        r#"
+if [ "$2" != "https://www.instagram.com/reel/public/" ] &&
+   ! grep -q 'sessionid[[:space:]]signed-in' "$jar"; then
+  echo 'WARNING: skipping cookie file entry: anonymous-secret' >&2
+  echo 'ERROR: [Instagram] Instagram sent an empty media response. Use --cookies to log in' >&2
+  exit 1
+fi
+"#,
+    );
+    let cookies = TempDir::new().unwrap();
+    let dir = cookies.path().to_owned();
+    stdfs::write(dir.join("instagram.txt"), "csrftoken=anonymous-secret").unwrap();
+    let app = app(harness.config_with_cookie_store(Duration::from_secs(30), dir, None));
+    let instagram = instagram_cookie_status(&app).await;
+    assert_eq!(instagram["present"], true);
+    assert_eq!(instagram["session_cookie"], "missing");
+
+    let private = json!({"url":"https://www.instagram.com/reel/private/"}).to_string();
+    for (path, status) in [
+        ("/download?soft=1", StatusCode::OK),
+        ("/info", StatusCode::UNAUTHORIZED),
+    ] {
+        let (actual, _, body) =
+            request(app.clone(), Method::POST, path, Some(private.clone())).await;
+        assert_eq!(actual, status);
+        let error: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(error["code"], 401);
+        assert!(error["hint"].as_str().unwrap().contains("sessionid"));
+        assert!(!error.to_string().contains("anonymous-secret"));
+    }
+    let public = json!({"url":"https://www.instagram.com/reel/public/"}).to_string();
+    assert_eq!(
+        request(app.clone(), Method::POST, "/download", Some(public))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(
+            app.clone(),
+            Method::PUT,
+            "/cookies/instagram",
+            Some("Cookie: sessionid=signed-in".into())
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (status, _, body) = request(app, Method::POST, "/download", Some(private)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"fake video data");
+}
+
+#[tokio::test]
+async fn instagram_job_uses_the_request_session_for_login_errors() {
+    let harness = Harness::new("echo 'ERROR: Login required' >&2; exit 1");
+    let dir = TempDir::new().unwrap();
+    let jar = "# HTTP Cookie File\nwww.instagram.com\tFALSE\t/\tTRUE\t1\tsessionid\tsecret\n";
+    stdfs::write(dir.path().join("instagram.txt"), jar).unwrap();
+    let app =
+        app(harness.config_with_cookie_store(Duration::from_secs(30), dir.path().to_owned(), None));
+    assert_eq!(
+        instagram_cookie_status(&app).await["session_cookie"],
+        "expired"
+    );
+    let payload = json!({
+        "url":"https://www.instagram.com/reel/private/",
+        "instagram_cookies":jar.replace("\t1\t", "\t4102444800.75\t"),
+    });
+    let id = submit(&app, &payload.to_string()).await;
+    let result = wait_for_job(&app, &id, |value| value["status"] == "failed").await;
+    let hint = result["error"]["hint"].as_str().unwrap();
+    assert!(hint.contains("account can view"));
+    assert!(!result.to_string().contains("secret"));
+}
+
 #[tokio::test]
 async fn writes_cookie_jar_and_passes_it_to_ytdlp() {
     let harness = Harness::new("");

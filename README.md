@@ -226,16 +226,32 @@ curl -X PUT http://127.0.0.1:3000/cookies/youtube \
 curl -X PUT http://127.0.0.1:3000/cookies/x \
   --data-binary 'auth_token=...; ct0=...'
 
-curl http://127.0.0.1:3000/cookies          # presence + mtime only, never values
+curl http://127.0.0.1:3000/cookies          # status only, never cookie values
 curl -X DELETE http://127.0.0.1:3000/cookies/youtube
 ```
 
 - `PUT` accepts a raw `Cookie:` header or a Netscape file and normalizes it to Netscape format. `DELETE` is idempotent (`{"deleted":false}` when nothing was stored).
 - Files are written atomically (`0600`) in a `0700` directory, so a crash or concurrent `PUT` never leaves a partial jar. Each download gets a private copy, so rotating cookies does not affect downloads already running.
 - Set `IXIAN_TOKEN` to require `Authorization: Bearer <token>` on cookie writes (`PUT`/`DELETE /cookies/{platform}`). If it is unset, writes are open like the rest of the API — keep the server on localhost or behind Cloudflare Access, and set `IXIAN_TOKEN` whenever others can reach it.
-- `GET /cookies` stays open and returns only `platform`, `present` and `mtime` (unix seconds).
+- `GET /cookies` stays open and returns `platform`, `present` and `mtime` (Unix seconds). If an Instagram file exists, `session_cookie` reports `missing`, `expired`, `present` or `unreadable`.
 - Rotate by repeating `PUT`; the replacement is atomic. Re-export after a login/password change or extractor `401`/login failures, and before cookies expire. Expired cookies are worse than none for some platforms.
 - Docker: the image sets `IXIAN_COOKIE_DIR=/data/cookies`; see [Docker](#docker) for the volume mount. For a bind mount, make the host directory writable by uid `1000` (the `node` user).
+
+#### Private Instagram videos
+
+Sign in to Instagram with an account that can play the video. Export Instagram cookies
+including HttpOnly cookies. A signed-out browser can still have a `csrftoken`, so check
+that the export includes `sessionid`. Keep the file private.
+
+```sh
+curl --fail-with-body -X PUT http://127.0.0.1:3000/cookies/instagram \
+  --data-binary @instagram.txt
+```
+
+Ixian rejects uploads with a missing or expired Instagram session cookie and keeps
+the previous file. A `present` status only checks the local cookie. If a download
+still returns `401`, verify access in the browser and export a fresh session.
+Public videos still work without cookies.
 
 ### Cache
 
@@ -276,7 +292,7 @@ platform checks.
 ```json
 {
   "status": "ok",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "ytdlp_version": "2026.10.26",
   "active_jobs": 0,
   "cache_bytes": null,

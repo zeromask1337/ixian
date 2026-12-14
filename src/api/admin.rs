@@ -1,7 +1,10 @@
 use super::AppState;
 use crate::{
     config::Config,
-    cookies::{cookie_path, stored_cookie_contents, strip_prefix_ignore_case, write_cookie_file},
+    cookies::{
+        cookie_path, resolve_cookies, stored_cookie_contents, strip_prefix_ignore_case,
+        write_cookie_file, InstagramSession,
+    },
     error::{ApiError, ApiResult},
     request::{parse_platform, Platform},
 };
@@ -122,6 +125,14 @@ pub(super) async fn list_cookies(State(state): State<AppState>) -> Json<Value> {
             .and_then(system_time_secs);
         if let Some(mtime) = mtime {
             entry["mtime"] = json!(mtime);
+        }
+        if platform == Platform::Instagram && metadata.is_some() {
+            entry["session_cookie"] = match resolve_cookies(config, platform, None).await {
+                Ok(jar) => json!(InstagramSession::from_jar(
+                    jar.as_deref().unwrap_or_default()
+                )),
+                Err(_) => json!("unreadable"),
+            };
         }
         cookies.push(entry);
     }

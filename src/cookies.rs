@@ -3,6 +3,7 @@ use axum::http::StatusCode;
 use std::{
     io::{self, Write},
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     fs,
@@ -18,6 +19,73 @@ const COOKIE_FILE_MODE: u32 = 0o600;
 pub(crate) const MAX_STORED_COOKIE_BYTES: usize = 1024 * 1024;
 
 pub(crate) const MAX_COOKIE_BYTES: usize = 256 * 1024;
+
+/// yt-dlp checks the root of www.instagram.com for sessionid. A CSRF cookie
+/// alone also appears in signed-out exports. Presence cannot prove access.
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum InstagramSession {
+    Missing,
+    Expired,
+    Present,
+}
+
+impl InstagramSession {
+    pub(crate) fn from_jar(jar: &str) -> Self {
+        if !jar.starts_with("# Netscape HTTP Cookie File") && !jar.starts_with("# HTTP Cookie File")
+        {
+            return Self::Missing;
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut status = Self::Missing;
+        for line in jar.lines().filter(|line| line.contains("\tsessionid\t")) {
+            let line = line.strip_prefix("#HttpOnly_").unwrap_or(line);
+            let fields: Vec<_> = line.splitn(8, '\t').collect();
+            let [domain, subdomains, "/", "TRUE" | "FALSE", expiry, "sessionid", value] =
+                fields.as_slice()
+            else {
+                continue;
+            };
+            if !matches!(
+                (*domain, *subdomains),
+                (".instagram.com" | ".www.instagram.com", "TRUE")
+                    | ("instagram.com" | "www.instagram.com", "FALSE")
+            ) || value.trim().is_empty()
+            {
+                continue;
+            }
+            // yt-dlp accepts fractional seconds and treats zero or an empty
+            // expiry as a browser-session cookie.
+            if expiry.is_empty() {
+                return Self::Present;
+            }
+            let (seconds, fraction) = expiry.split_once('.').unwrap_or((expiry, "0"));
+            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            if !digits(seconds) || !digits(fraction) {
+                continue;
+            }
+            let Ok(seconds) = seconds.parse::<u64>() else {
+                continue;
+            };
+            if seconds == 0 || seconds > now {
+                return Self::Present;
+            }
+            status = Self::Expired;
+        }
+        status
+    }
+
+    pub(crate) fn hint(self) -> &'static str {
+        match self {
+            Self::Missing => "The Instagram sessionid cookie is missing. Export cookies including HttpOnly from a signed-in account that can view this post.",
+            Self::Expired => "The Instagram sessionid cookie has expired. Sign in again and refresh the Instagram cookies in Ixian.",
+            Self::Present => "Check that the signed-in Instagram account can view this post, then refresh its cookies in Ixian.",
+        }
+    }
+}
 
 /// Netscape cookie file from either a Netscape file (passed through) or a raw `Cookie:` header string.
 pub(crate) fn cookie_file(cookies: &str, platform: Platform) -> String {
@@ -103,6 +171,15 @@ pub(crate) fn stored_cookie_contents(input: &str, platform: Platform) -> Result<
             StatusCode::PAYLOAD_TOO_LARGE,
             format!("cookie file too large (max {MAX_STORED_COOKIE_BYTES} bytes)"),
         ));
+    }
+    if platform == Platform::Instagram {
+        let session = InstagramSession::from_jar(&contents);
+        if session != InstagramSession::Present {
+            return Err(ApiError::bad_request_with_hint(
+                "Instagram cookies were not saved",
+                session.hint(),
+            ));
+        }
     }
     Ok(contents)
 }

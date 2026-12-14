@@ -1,8 +1,8 @@
-use super::{process, try_slot, with_deadline, RETRIES, SOCKET_TIMEOUT_SECS};
+use super::{extraction_error, process, try_slot, with_deadline, RETRIES, SOCKET_TIMEOUT_SECS};
 use crate::{
     config::Config,
-    cookies::{resolve_cookies, write_cookie_jar, COOKIE_HINT},
-    error::{ytdlp_failure, ApiError},
+    cookies::{resolve_cookies, write_cookie_jar},
+    error::ApiError,
     request::InfoRequest,
     scratch::Scratch,
 };
@@ -20,7 +20,6 @@ pub(crate) async fn info(config: &Config, request: InfoRequest) -> Result<Json<V
     let url = url.replace('\\', "");
     let cookies = resolve_cookies(config, platform, cookies.as_deref()).await?;
     let has_cookies = cookies.is_some();
-    let hint = has_cookies.then_some(COOKIE_HINT);
     let _permit = try_slot(config)?;
     let cleanup = Scratch::new(&config.tmp)
         .map_err(|error| ApiError::internal(format!("cannot create temp directory: {error}")))?;
@@ -53,7 +52,7 @@ pub(crate) async fn info(config: &Config, request: InfoRequest) -> Result<Json<V
     let limit = request_timeout.unwrap_or(config.info_timeout);
     let output = with_deadline(config, limit, process::run(cmd, "yt-dlp", None)).await?;
     if !output.success {
-        return Err(ytdlp_failure(&output.stderr, output.status_code, hint));
+        return Err(extraction_error(&output, platform, cookies.as_deref()));
     }
 
     let parsed: Value = serde_json::from_str(output.stdout.trim()).map_err(|_| {
