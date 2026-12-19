@@ -26,7 +26,10 @@ libc = "0.2"
 
 [dev-dependencies]
 http-body-util = "0.1"
+tear-host = { git = "https://github.com/anomalyco/tear", tag = "v0.4.0" }
+tear-pbt = { git = "https://github.com/anomalyco/tear", tag = "v0.4.0" }
 tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
 
 [profile.release]
 lto = true

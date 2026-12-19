@@ -23,6 +23,8 @@ pub(crate) struct Config {
     pub(crate) host: String,
     pub(crate) port: u16,
     pub(crate) ytdlp: String,
+    #[cfg(test)]
+    pub(crate) ytdlp_stub: Option<crate::download::stub::Downloader>,
     pub(crate) ytdlp_version: Option<String>,
     pub(crate) plugin_dir: Option<PathBuf>,
     pub(crate) format: String,
@@ -47,46 +49,43 @@ pub(crate) struct Config {
 
 impl Config {
     pub(crate) fn from_env() -> Self {
-        let port = env::var("PORT")
-            .ok()
+        Self::from_vars(|key| env::var(key).ok())
+    }
+
+    pub(crate) fn from_vars(get: impl Fn(&str) -> Option<String>) -> Self {
+        let port = get("PORT")
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(3000);
-        let host = non_empty(env::var("HOST").ok()).unwrap_or_else(|| "127.0.0.1".into());
-        let ytdlp = non_empty(env::var("YTDLP_PATH").ok()).unwrap_or_else(|| "yt-dlp".into());
-        let plugin_dir = non_empty(env::var("YTDLP_PLUGIN_DIR").ok())
+        let host = non_empty(get("HOST")).unwrap_or_else(|| "127.0.0.1".into());
+        let ytdlp = non_empty(get("YTDLP_PATH")).unwrap_or_else(|| "yt-dlp".into());
+        let plugin_dir = non_empty(get("YTDLP_PLUGIN_DIR"))
             .map(PathBuf::from)
             .or_else(|| Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("yt-dlp-plugins")))
             .filter(|dir| dir.is_dir());
-        let format =
-            non_empty(env::var("YTDLP_FORMAT").ok()).unwrap_or_else(|| DEFAULT_FORMAT.to_string());
-        let timeout_ms = env::var("YTDLP_TIMEOUT_MS")
-            .ok()
+        let format = non_empty(get("YTDLP_FORMAT")).unwrap_or_else(|| DEFAULT_FORMAT.to_string());
+        let timeout_ms = get("YTDLP_TIMEOUT_MS")
             .and_then(|v| parse_ms(&v))
             .unwrap_or_else(|| Duration::from_millis(MAX_TIMEOUT_MS))
             .min(Duration::from_millis(MAX_TIMEOUT_MS));
-        let info_timeout = env::var("YTDLP_INFO_TIMEOUT_MS")
-            .ok()
+        let info_timeout = get("YTDLP_INFO_TIMEOUT_MS")
             .and_then(|v| parse_ms(&v))
             .unwrap_or_else(|| Duration::from_millis(DEFAULT_INFO_TIMEOUT_MS))
             .min(Duration::from_millis(MAX_TIMEOUT_MS));
-        let max_concurrent = env::var("MAX_CONCURRENT")
-            .ok()
+        let max_concurrent = get("MAX_CONCURRENT")
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|value| *value > 0)
             .unwrap_or(MAX_CONCURRENT);
-        let max_queue = env::var("MAX_QUEUE")
-            .ok()
+        let max_queue = get("MAX_QUEUE")
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|value| *value > 0)
             .unwrap_or(DEFAULT_MAX_QUEUE);
-        let job_ttl = env::var("JOB_TTL_MS")
-            .ok()
+        let job_ttl = get("JOB_TTL_MS")
             .and_then(|value| parse_ms(&value))
             .unwrap_or_else(|| Duration::from_millis(DEFAULT_JOB_TTL_MS));
-        let tmp = non_empty(env::var("TMPDIR").ok())
+        let tmp = non_empty(get("TMPDIR"))
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/tmp"));
-        let cache_dir_env = env::var("IXIAN_CACHE_DIR").ok();
+        let cache_dir_env = get("IXIAN_CACHE_DIR");
         let cache_enabled = cache_dir_env
             .as_deref()
             .map(|value| {
@@ -100,13 +99,11 @@ impl Config {
             let dir = non_empty(cache_dir_env)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| tmp.join("ixian-cache"));
-            let ttl_secs = env::var("CACHE_TTL")
-                .ok()
+            let ttl_secs = get("CACHE_TTL")
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .unwrap_or(DEFAULT_CACHE_TTL_SECS);
             let ttl = (ttl_secs > 0).then(|| Duration::from_secs(ttl_secs));
-            let max_bytes = env::var("CACHE_MAX_BYTES")
-                .ok()
+            let max_bytes = get("CACHE_MAX_BYTES")
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .unwrap_or(DEFAULT_CACHE_MAX_BYTES);
             let max_bytes = (max_bytes > 0).then_some(max_bytes);
@@ -120,15 +117,13 @@ impl Config {
         } else {
             None
         };
-        let cookie_dir = non_empty(env::var("IXIAN_COOKIE_DIR").ok()).map(PathBuf::from);
-        let token = env::var("IXIAN_TOKEN")
-            .ok()
+        let cookie_dir = non_empty(get("IXIAN_COOKIE_DIR")).map(PathBuf::from);
+        let token = get("IXIAN_TOKEN")
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
-        let ffmpeg = non_empty(env::var("FFMPEG_PATH").ok()).unwrap_or_else(|| "ffmpeg".into());
-        let ffprobe = non_empty(env::var("FFPROBE_PATH").ok()).unwrap_or_else(|| "ffprobe".into());
-        let shutdown_grace = env::var("IXIAN_SHUTDOWN_GRACE_MS")
-            .ok()
+        let ffmpeg = non_empty(get("FFMPEG_PATH")).unwrap_or_else(|| "ffmpeg".into());
+        let ffprobe = non_empty(get("FFPROBE_PATH")).unwrap_or_else(|| "ffprobe".into());
+        let shutdown_grace = get("IXIAN_SHUTDOWN_GRACE_MS")
             .and_then(|v| parse_ms(&v))
             .unwrap_or_else(|| Duration::from_secs(15));
 
@@ -136,6 +131,8 @@ impl Config {
             host,
             port,
             ytdlp,
+            #[cfg(test)]
+            ytdlp_stub: None,
             ytdlp_version: None,
             plugin_dir,
             format,
