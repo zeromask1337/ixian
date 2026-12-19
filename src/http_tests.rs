@@ -287,6 +287,7 @@ printf '%s\n' "${{prefix}}fake.${{ext}}"
             host: "127.0.0.1".into(),
             port: 0,
             ytdlp: self.script.to_string_lossy().into_owned(),
+            ytdlp_stub: None,
             ytdlp_version: None,
             plugin_dir,
             format: DEFAULT_FORMAT.into(),

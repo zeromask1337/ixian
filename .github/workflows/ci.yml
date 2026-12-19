@@ -39,6 +39,11 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      - name: Test jobs and cache with tear
+        run: |
+          cargo install --locked --git https://github.com/anomalyco/tear --tag v0.4.0 tear-cli
+          ./scripts/test-tear
+
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'

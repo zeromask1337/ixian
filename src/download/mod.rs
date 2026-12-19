@@ -3,6 +3,8 @@
 mod info;
 pub(crate) mod process;
 pub(crate) mod progress;
+#[cfg(test)]
+pub(crate) mod stub;
 mod transcode;
 
 use crate::{
@@ -390,7 +392,15 @@ async fn fetch(
     let hint = prepared.write_jar(dir)?;
     let progress = job.is_some();
     let cmd = download_command(config, request, prepared, dir, progress);
-    let output = process::run(cmd, "yt-dlp", job).await?;
+    let run = process::run(cmd, "yt-dlp", job);
+    #[cfg(test)]
+    let run = async {
+        match &config.ytdlp_stub {
+            Some(stub) => Ok(stub.run(dir, progress).await),
+            None => run.await,
+        }
+    };
+    let output = run.await?;
     if hint.is_some() {
         match fs::remove_file(dir.join("cookies.txt")).await {
             Ok(()) => {}

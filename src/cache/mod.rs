@@ -9,6 +9,8 @@ mod tests;
 use crate::request::Platform;
 use index::Index;
 pub(crate) use key::cache_key;
+#[cfg(test)]
+pub(crate) use key::normalized_url;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,

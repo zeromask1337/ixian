@@ -448,7 +448,7 @@ The shortcut sends the selection to `POST /download`. Server errors show the err
 
 ## CI
 
-[CI](.github/workflows/ci.yml) runs Rust formatting, Clippy, unit and HTTP tests, then
+[CI](.github/workflows/ci.yml) runs Rust formatting, Clippy, unit, HTTP and tear tests, then
 the bundled plugin and loopback tests with the Dockerfile's yt-dlp pin on pushes and pull
 requests. [Publish image](.github/workflows/publish-image.yml) handles multi-arch GHCR publishing.
 
@@ -465,6 +465,51 @@ cargo test --locked
 
 The Rust suite uses local process stubs to cover the HTTP contract, subprocess cleanup,
 queueing, shared downloads, cache recovery and eviction, and scratch ownership.
+
+### Deterministic tests with tear
+
+`cargo test` includes the [properties](src/tear_props.rs) for URL normalization, cache
+keys, cookies, requests and configuration. They use seed 42 by default. To run just
+these tests or explore more inputs, use
+
+```sh
+cargo test --locked --bin ixian tear_props
+PBT_SEED=11 PBT_MAX_RUNS=1000 cargo test --locked --bin ixian tear_props
+```
+
+For a failure, copy the printed `PBT_REPLAY=...` command to replay that property alone.
+tear saves failures in `.tear-failures/`. One expected failure tracks a literal
+`%2F` in a path segment. Normalizing `https://x.com/%252F` twice changes the path
+again. Remove the `#[should_panic]` on `double_encoded_slash_is_stable` when fixed.
+
+The [Rust host](src/jobs/tear.rs) runs separately through the [tear CLI](https://github.com/anomalyco/tear).
+Install the version pinned in Cargo and run both models as CI does.
+
+```sh
+cargo install --locked --git https://github.com/anomalyco/tear --tag v0.4.0 tear-cli
+./scripts/test-tear
+```
+
+The script builds the test binary and selects its ignored host entry. By default it
+runs 200 trials per model with seed 42 and `--schedule random`. Arguments replace
+those defaults. To explore other schedules or replay a reported token, use
+
+```sh
+./scripts/test-tear --test jobs --seeds 3..5 --runs 200 --max-steps 25 --schedule pct
+./scripts/test-tear --test single-flight --replay '<tpbt1_token>' --twice
+```
+
+- `jobs` checks queue positions, progress, completion notifications, cancellation,
+  deadlines and the shared download limit.
+- `single-flight` adds a temporary disk cache and a spare slot. It checks that one
+  producer serves matching jobs and synchronous callers, and that a waiter retries
+  after failure, cancellation, timeout or an oversized result.
+
+tear orders up to three actions per round. Workers run on a single Tokio thread with
+paused time. The host identifies jobs by submission order and controls yt-dlp at the
+process boundary. Neither model launches media tools or contacts a platform.
+
+### Loopback and plugin tests
 
 Run the Python tests with the pinned yt-dlp version in an isolated environment using [uv](https://docs.astral.sh/uv/).
 

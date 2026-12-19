@@ -19,6 +19,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 use uuid::Uuid;
 
+#[cfg(test)]
+mod tear;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum JobStatus {
     Queued,

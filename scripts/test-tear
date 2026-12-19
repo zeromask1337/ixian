@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+
+if [ "$#" -eq 0 ]; then
+    set -- --seed 42 --runs 200 --schedule random
+fi
+
+# Build outside tear's host startup timeout. Cargo picks the test executable
+# even with a custom target directory or several builds in target/debug/deps.
+cargo test --locked --bin ixian --no-run
+exec tear test --host 'cargo test --locked --bin ixian jobs::tear::serve -- --ignored --exact --nocapture' "$@"

@@ -1,4 +1,5 @@
 /target
+/.tear-failures/
 *.shortcut
 node_modules/
 __pycache__/
