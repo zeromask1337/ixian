@@ -160,9 +160,10 @@ impl Shortcut {
     }
 
     fn variable(&mut self, name: &str, value: &str) {
+        let text = self.text(Some(value), name, "");
         let mut params = Map::new();
         params.insert("WFVariableName".into(), Value::String(name.into()));
-        params.insert("WFInput".into(), text_token(&[Token::Text(value)]));
+        params.insert("WFInput".into(), text.attachment());
         self.action("setvariable", params);
     }
 
@@ -185,11 +186,26 @@ impl Shortcut {
         self.action("choosefrommenu", params);
     }
 
-    fn menu_end(&mut self, group: &str) {
+    fn menu_end(&mut self, group: &str) -> Target {
         let mut params = Map::new();
         params.insert("GroupingIdentifier".into(), Value::String(group.into()));
         params.insert("WFControlFlowMode".into(), json!(2));
-        self.action("choosefrommenu", params);
+        self.action_named("choosefrommenu", params, "Menu Result")
+    }
+
+    fn save_menu(&mut self, media: &Target, prompt: &str, choices: &[(&str, &str)]) {
+        let titles: Vec<_> = choices.iter().map(|&(title, _)| title).collect();
+        let group = self.menu_start(prompt, &titles);
+        for &(title, action) in choices {
+            self.menu_case(&group, title);
+            let mut params = Map::new();
+            params.insert("WFInput".into(), media.attachment());
+            if action == "documentpicker.save" {
+                params.insert("WFAskWhereToSave".into(), json!(true));
+            }
+            self.action(action, params);
+        }
+        self.menu_end(&group);
     }
 }
 
@@ -275,8 +291,7 @@ impl Drop for TempFiles {
     }
 }
 
-fn run_builder() -> Result<(), String> {
-    let args = Args::parse()?;
+fn build_workflow(args: &Args) -> Value {
     let mut sc = Shortcut::new();
 
     // --- the shortcut ---
@@ -307,7 +322,7 @@ fn run_builder() -> Result<(), String> {
     sc.alert(
         "ixian",
         text_token(&[Token::Text(
-            "No link found. Share a YouTube, X or Instagram post.",
+            "No link found. Share a YouTube, X, Instagram or TikTok link.",
         )]),
     );
     sc.action("exit", Map::new());
@@ -321,26 +336,6 @@ fn run_builder() -> Result<(), String> {
     params.insert("WFInput".into(), urls.attachment());
     params.insert("WFItemSpecifier".into(), json!("First Item"));
     let link = sc.action_named("getitemfromlist", params, "Item from List");
-
-    let mode_var = Target::Variable("mode".into());
-    let quality_var = Target::Variable("quality".into());
-    if args.test {
-        sc.variable("mode", "video");
-        sc.variable("quality", "best");
-    } else {
-        let group = sc.menu_start("ixian", &["Best", "720p", "Audio", "Data saver"]);
-        for (title, mode, quality) in [
-            ("Best", "video", "best"),
-            ("720p", "video", "720"),
-            ("Audio", "audio", "best"),
-            ("Data saver", "video", "data"),
-        ] {
-            sc.menu_case(&group, title);
-            sc.variable("mode", mode);
-            sc.variable("quality", quality);
-        }
-        sc.menu_end(&group);
-    }
 
     let mut params = Map::new();
     params.insert(
@@ -358,18 +353,46 @@ fn run_builder() -> Result<(), String> {
         ]),
     );
     params.insert("WFHTTPBodyType".into(), json!("JSON"));
-    params.insert(
-        "WFJSONValues".into(),
-        dictionary(&[
-            ("url", Token::Ref(&link)),
-            ("mode", Token::Ref(&mode_var)),
-            ("quality", Token::Ref(&quality_var)),
-        ]),
-    );
-    let video = sc.action_named("downloadurl", params, "Contents of URL");
+    let download = |sc: &mut Shortcut, mode: &str, preset: &str| {
+        let mut params = params.clone();
+        let key = if mode == "audio" {
+            "audio_format"
+        } else {
+            "quality"
+        };
+        params.insert(
+            "WFJSONValues".into(),
+            dictionary(&[
+                ("url", Token::Ref(&link)),
+                ("mode", Token::Text(mode)),
+                (key, Token::Text(preset)),
+            ]),
+        );
+        sc.action_named("downloadurl", params, "Contents of URL")
+    };
+
+    let media = if args.test {
+        download(&mut sc, "video", "best")
+    } else {
+        let choices = [
+            ("Best video", "video", "best"),
+            ("720p video", "video", "720"),
+            ("Data saver", "video", "data"),
+            ("Audio only (M4A)", "audio", "m4a"),
+            ("Audio only (MP3)", "audio", "mp3"),
+        ];
+        let group = sc.menu_start("Download", &choices.map(|(title, ..)| title));
+        for (title, mode, preset) in choices {
+            sc.menu_case(&group, title);
+            sc.variable("mode", mode);
+            // The last action's output becomes the menu result for the chosen branch.
+            download(&mut sc, mode, preset);
+        }
+        sc.menu_end(&group)
+    };
 
     let mut params = Map::new();
-    params.insert("WFInput".into(), video.attachment());
+    params.insert("WFInput".into(), media.attachment());
     params.insert("WFContentItemPropertyName".into(), json!("File Extension"));
     let ext = sc.action_named("properties.files", params, "File Extension");
 
@@ -387,20 +410,20 @@ fn run_builder() -> Result<(), String> {
         ),
     );
     let mut params = Map::new();
-    params.insert("WFInput".into(), video.attachment());
+    params.insert("WFInput".into(), media.attachment());
     params.insert("WFDictionaryKey".into(), json!("error"));
     let error = sc.action_named("getvalueforkey", params, "Dictionary Value");
 
     let mut params = Map::new();
-    params.insert("WFInput".into(), video.attachment());
+    params.insert("WFInput".into(), media.attachment());
     params.insert("WFDictionaryKey".into(), json!("hint"));
     let hint = sc.action_named("getvalueforkey", params, "Dictionary Value");
 
-    let group = sc.next_uuid();
+    let hint_group = sc.next_uuid();
     sc.action(
         "conditional",
         conditional(
-            &group,
+            &hint_group,
             0,
             json!({
                 "WFInput": { "Type": "Variable", "Variable": hint.attachment() },
@@ -411,14 +434,18 @@ fn run_builder() -> Result<(), String> {
     sc.alert("ixian failed", text_token(&[Token::Ref(&error)]));
     sc.action_named(
         "conditional",
-        conditional(&group, 1, json!({})),
+        conditional(&hint_group, 1, json!({})),
         "Otherwise",
     );
     sc.alert(
         "ixian failed",
         text_token(&[Token::Ref(&error), Token::Text("\n"), Token::Ref(&hint)]),
     );
-    sc.action_named("conditional", conditional(&group, 2, json!({})), "End If");
+    sc.action_named(
+        "conditional",
+        conditional(&hint_group, 2, json!({})),
+        "End If",
+    );
     sc.action("exit", Map::new());
     sc.action_named(
         "conditional",
@@ -442,7 +469,7 @@ fn run_builder() -> Result<(), String> {
     sc.alert(
         "ixian unreachable",
         text_token(&[Token::Text(
-            "Got a web page instead of a video. Check the server URL and the Cloudflare Access client id/secret.",
+            "Got a web page instead of a media file. Check the server URL and the Cloudflare Access client id/secret.",
         )]),
     );
     sc.action("exit", Map::new());
@@ -454,30 +481,33 @@ fn run_builder() -> Result<(), String> {
 
     if args.test {
         let mut params = Map::new();
-        params.insert("WFVariable".into(), video.attachment());
+        params.insert("WFVariable".into(), media.attachment());
         sc.action("getvariable", params);
     } else {
-        let group = sc.menu_start("ixian", &["Save to Photos", "Share", "Save to Files"]);
-        let cases = [
-            ("Save to Photos", "savetocameraroll"),
-            ("Share", "share"),
-            ("Save to Files", "documentpicker.save"),
-        ];
-        for (title, action_id) in cases {
-            sc.menu_case(&group, title);
-
-            let mut params = Map::new();
-            params.insert("WFInput".into(), video.attachment());
-            if action_id == "documentpicker.save" {
-                params.insert("WFAskWhereToSave".into(), json!(true));
-            }
-            sc.action(action_id, params);
-        }
-        sc.menu_end(&group);
+        let files = ("Save to Files", "documentpicker.save");
+        let share = ("Share", "share");
+        let photos = ("Save to Photos", "savetocameraroll");
+        let mode = Target::Variable("mode".into());
+        let group = sc.next_uuid();
+        sc.action(
+            "conditional",
+            conditional(
+                &group,
+                0,
+                json!({
+                    "WFInput": { "Type": "Variable", "Variable": mode.attachment() },
+                    "WFCondition": IS,
+                    "WFConditionalActionString": "audio",
+                }),
+            ),
+        );
+        sc.save_menu(&media, "Audio", &[files, share]);
+        sc.action("conditional", conditional(&group, 1, json!({})));
+        sc.save_menu(&media, "Video", &[photos, share, files]);
+        sc.action("conditional", conditional(&group, 2, json!({})));
     }
 
-    let question_count = sc.questions.len();
-    let workflow = json!({
+    json!({
         "WFWorkflowClientVersion": "2607.0.2",
         "WFWorkflowMinimumClientVersion": 900,
         "WFWorkflowMinimumClientVersionString": "900",
@@ -494,8 +524,16 @@ fn run_builder() -> Result<(), String> {
         "WFWorkflowHasShortcutInputVariables": true,
         "WFWorkflowImportQuestions": sc.questions,
         "WFWorkflowActions": sc.actions,
-    });
+    })
+}
 
+fn run_builder() -> Result<(), String> {
+    let args = Args::parse()?;
+    let workflow = build_workflow(&args);
+    let question_count = workflow["WFWorkflowImportQuestions"]
+        .as_array()
+        .unwrap()
+        .len();
     let base = env::temp_dir().join(format!("ixian-shortcut-{}", std::process::id()));
     let json_path = base.with_extension("json");
     let plist_path = base.with_extension("shortcut");
@@ -536,5 +574,108 @@ fn main() {
     if let Err(error) = run_builder() {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn workflow(test: bool) -> Value {
+        build_workflow(&Args {
+            server: None,
+            id: None,
+            secret: None,
+            out: PathBuf::new(),
+            test,
+        })
+    }
+
+    #[test]
+    fn download_choices_post_the_selected_mode_and_preset() {
+        let workflow = workflow(false);
+        let actions = workflow["WFWorkflowActions"].as_array().unwrap();
+        let mut choice = None;
+        let mut downloads = Vec::new();
+        for action in actions {
+            let params = &action["WFWorkflowActionParameters"];
+            if let Some(title) = params["WFMenuItemTitle"].as_str() {
+                choice = Some(title);
+            }
+            if action["WFWorkflowActionIdentifier"] == "is.workflow.actions.downloadurl" {
+                assert_eq!(params["WFHTTPMethod"], "POST");
+                let fields = params["WFJSONValues"]["Value"]["WFDictionaryFieldValueItems"]
+                    .as_array()
+                    .unwrap();
+                let field = |key: &str| {
+                    fields
+                        .iter()
+                        .find(|f| f["WFKey"]["Value"]["string"] == key)
+                        .and_then(|f| f["WFValue"]["Value"]["string"].as_str())
+                };
+                assert_eq!(field("url"), Some("\u{fffc}"));
+                downloads.push((
+                    choice.unwrap(),
+                    field("mode").unwrap(),
+                    field("quality"),
+                    field("audio_format"),
+                ));
+            }
+        }
+        assert_eq!(
+            downloads,
+            [
+                ("Best video", "video", Some("best"), None),
+                ("720p video", "video", Some("720"), None),
+                ("Data saver", "video", Some("data"), None),
+                ("Audio only (M4A)", "audio", None, Some("m4a")),
+                ("Audio only (MP3)", "audio", None, Some("mp3")),
+            ]
+        );
+    }
+
+    #[test]
+    fn audio_offers_files_and_share_and_only_video_offers_photos() {
+        let workflow = workflow(false);
+        let actions = workflow["WFWorkflowActions"].as_array().unwrap();
+        let mut destination = actions
+            .iter()
+            .map(|action| &action["WFWorkflowActionParameters"])
+            .skip_while(|params| params["WFConditionalActionString"] != "audio");
+        let condition = destination.next().expect("check selected mode");
+        assert_eq!(
+            condition["WFInput"]["Variable"]["Value"]["VariableName"],
+            "mode"
+        );
+        assert_eq!(condition["WFCondition"], IS);
+        assert_eq!(
+            destination.next().unwrap()["WFMenuItems"],
+            json!(["Save to Files", "Share"])
+        );
+        let otherwise = destination
+            .find(|params| params["GroupingIdentifier"] == condition["GroupingIdentifier"])
+            .unwrap();
+        assert_eq!(otherwise["WFControlFlowMode"], 1);
+        assert_eq!(
+            destination.next().unwrap()["WFMenuItems"],
+            json!(["Save to Photos", "Share", "Save to Files"])
+        );
+    }
+
+    #[test]
+    fn menu_and_error_branches_are_balanced() {
+        let workflow = workflow(false);
+        let mut groups = Vec::new();
+        for action in workflow["WFWorkflowActions"].as_array().unwrap() {
+            let params = &action["WFWorkflowActionParameters"];
+            let group = &params["GroupingIdentifier"];
+            match params["WFControlFlowMode"].as_u64() {
+                Some(0) => groups.push(group),
+                Some(1) => assert_eq!(groups.last(), Some(&group)),
+                Some(2) => assert_eq!(groups.pop(), Some(group)),
+                _ => {}
+            }
+        }
+        assert!(groups.is_empty());
     }
 }

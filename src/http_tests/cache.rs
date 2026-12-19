@@ -336,6 +336,41 @@ async fn synchronous_requests_and_jobs_share_a_single_producer() {
 }
 
 #[tokio::test]
+async fn audio_ignores_video_conversion_and_reuses_the_file_for_jobs() {
+    let harness = Harness::new("");
+    let dir = TempDir::new().unwrap();
+    let app = app(harness.config_with_cache(disk_cache(&dir, None, None)));
+    let url = "https://youtu.be/audio";
+    let uri = query(&[
+        ("url", url),
+        ("mode", "audio"),
+        ("compatibility", "quicktime"),
+        ("container", "webm"),
+        ("quality", "720"),
+    ]);
+    let (status, headers, body) = request(app.clone(), Method::GET, &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(headers[header::CONTENT_TYPE], "audio/mp4");
+    assert!(headers[header::CONTENT_DISPOSITION]
+        .to_str()
+        .unwrap()
+        .ends_with(".m4a"));
+
+    let id = submit(&app, &json!({"url":url,"mode":"audio"}).to_string()).await;
+    wait_for_job(&app, &id, |job| job["status"] == "done").await;
+    let (status, job_headers, file) =
+        request(app, Method::GET, &format!("/jobs/{id}/file"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(job_headers[header::CONTENT_TYPE], "audio/mp4");
+    assert_eq!(
+        job_headers[header::CONTENT_DISPOSITION],
+        headers[header::CONTENT_DISPOSITION]
+    );
+    assert_eq!(file, body);
+    assert_eq!(harness.runs(), 1);
+}
+
+#[tokio::test]
 async fn effective_inputs_share_cache_entries_even_with_redundant_presets() {
     let harness = Harness::new("");
     let dir = TempDir::new().unwrap();

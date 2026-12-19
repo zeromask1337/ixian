@@ -1,13 +1,13 @@
 # ixian
 
 Minimal yt-dlp wrapper server written in Rust.
-Downloads videos from **YouTube**, **x.com/twitter.com**, **Instagram** and **TikTok**, with per-platform cookie support.
+Downloads video or audio from **YouTube**, **x.com/twitter.com**, **Instagram** and **TikTok**, with per-platform cookie support.
 
 ## Requirements
 
 - [Rust](https://rustup.rs) (edition 2021)
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp) (`brew install yt-dlp`)
-- [ffmpeg](https://ffmpeg.org) (needed to merge best video + audio; `brew install ffmpeg`)
+- [ffmpeg](https://ffmpeg.org) and ffprobe for merging video and extracting audio (`brew install ffmpeg`)
 
 ## Run
 
@@ -32,7 +32,7 @@ docker run -d --init --name ixian -p 127.0.0.1:3000:3000 --restart unless-stoppe
 docker compose up -d
 ```
 
-Tags per release: `latest` (newest stable release), `0.1.1` and `0.1` (semver) and `v0.1.1` (same as the release tag). For immutable deploys pin the digest:
+Each stable release publishes `latest`, the full version (`1.1.0`), the minor version (`1.1`) and the release tag (`v1.1.0`). For immutable deploys, pin the digest.
 
 ```sh
 docker pull ghcr.io/zeromask1337/ixian@sha256:<digest>
@@ -81,7 +81,8 @@ kill yt-dlp/ffmpeg process groups, then remove temp dirs.
 | --- | --- |
 | `url` | **required** video URL; must be `http(s)` and match a supported platform host |
 | `platform` | optional override: `youtube`, `x`, `instagram`, `tiktok` (otherwise detected from the URL). The URL must still belong to that platform |
-| `mode` | `video` (default) or `audio`; audio extracts m4a (`audio/mp4`) |
+| `mode` | `video` (default) or `audio` for the audio track alone |
+| `audio_format` | For `mode=audio`, choose `m4a` (default, `audio/mp4`) or `mp3` (`audio/mpeg`) |
 | `quality` | `best` (default), `1080`, `720`, `480`, or `data` (single stream up to 480p). Every fallback honors the chosen cap. The request fails if no format qualifies |
 | `container` | `mp4` (default) or `webm`; sets `--merge-output-format` |
 | `item` | playlist item to return, 1-based (default `1`) |
@@ -100,6 +101,26 @@ Stored cookies from the [cookie store](#cookie-store) are still used automatical
 curl -G http://127.0.0.1:3000/download \
   --data-urlencode 'url=https://www.youtube.com/watch?v=dQw4w9WgXcQ' \
   -o video.mp4
+```
+
+### Audio only
+
+Set `mode=audio` on `GET /download` or send `"mode": "audio"` in the JSON body of
+`POST /download` or `POST /jobs`. The server requests the best audio stream and
+extracts audio from a combined video when no separate stream is available.
+Use `audio_format` only with `mode=audio`. Supplying it for video returns `400`.
+`format` overrides the source selector. Video `quality`, `container` and
+`compatibility` settings have no effect on audio.
+
+```sh
+curl -G http://127.0.0.1:3000/download \
+  --data-urlencode 'url=https://www.youtube.com/watch?v=dQw4w9WgXcQ' \
+  --data-urlencode 'mode=audio' -o audio.m4a
+
+curl http://127.0.0.1:3000/download \
+  -H 'content-type: application/json' \
+  -d '{"url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","mode":"audio","audio_format":"mp3"}' \
+  -o audio.mp3
 ```
 
 ### `POST /download`
@@ -258,8 +279,9 @@ Public videos still work without cookies.
 Downloads use a disk cache by default. The SHA-256 key covers the platform, normalized URL,
 resolved yt-dlp selector, output mode and container, playlist item, embeds, SponsorBlock,
 QuickTime compatibility and a fingerprint of the exact cookie jar passed to yt-dlp. An
-explicit `format` replaces `quality`. Audio extraction ignores video presets. The key
-format has changed to v2. Earlier entries still count towards the byte budget and age out
+explicit `format` replaces `quality`. Audio extraction ignores video presets and caches
+M4A and MP3 separately. The key format has changed to v2. Earlier entries still count
+towards the byte budget and age out
 through TTL or LRU eviction. The first request for each v2 key downloads a fresh copy.
 
 With caching enabled, matching synchronous requests and jobs wait for the same producer
@@ -292,7 +314,7 @@ platform checks.
 ```json
 {
   "status": "ok",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "ytdlp_version": "2026.10.26",
   "active_jobs": 0,
   "cache_bytes": null,
@@ -309,7 +331,7 @@ if the probe fails. Restart the server to refresh it after upgrading yt-dlp.
 
 ### Response
 
-- Success: the media file itself (`content-disposition: attachment`, `x-ixian-platform`, `Cache-Control: private`, `ETag`, `Accept-Ranges: bytes`); cache hits also answer `Range`, `HEAD` and `If-None-Match` (`304`). `inline=1` (or `"inline": true` in JSON) switches to `content-disposition: inline` for browser playback. Audio mode always returns `content-type: audio/mp4`. The server opens the finished file before streaming and releases the download slot, so a slow client can keep reading while another download runs.
+- Success: the media file itself (`content-disposition: attachment`, `x-ixian-platform`, `Cache-Control: private`, `ETag`, `Accept-Ranges: bytes`); cache hits also answer `Range`, `HEAD` and `If-None-Match` (`304`). `inline=1` (or `"inline": true` in JSON) switches to `content-disposition: inline` for browser playback. M4A files use `audio/mp4` and MP3 files use `audio/mpeg`. The server opens the finished file before streaming and releases the download slot, so a slow client can keep reading while another download runs.
 - Errors: JSON `{ "error": "...", "code": 404, "hint": "..." }`; `code` mirrors the HTTP status. Request validation uses `400` (bad request, including cookies on `GET` and URLs outside the platform allowlist), `401` (cookie write or cache admin without a valid `IXIAN_TOKEN`), `404`, `405`, `413` (cookie too large), `429` (too many concurrent downloads), `500`, `503` (shutting down). yt-dlp stderr is classified into `400` (bad URL/format), `401` (login/cookies), `403` (private/members-only), `404` (deleted/unavailable), `429` (rate limited by the platform), `451` (geo-blocked), `504` (timeout), with `502` for unclassified failures.
 
 ### Limits
@@ -367,16 +389,21 @@ Pass `--server URL --id ID --secret S` to bake values in instead of asking on im
 
 ```sh
 cargo run --bin build-shortcut
-gh release create v0.1.1 target/ixian.shortcut -t v0.1.1 --generate-notes
+gh release create v1.1.0 target/ixian.shortcut -t v1.1.0 --generate-notes
 ```
 
 Publishing the release also triggers the `Publish image` workflow, which builds `linux/amd64` + `linux/arm64` and pushes `ghcr.io/zeromask1337/ixian` (see [Docker](#docker)). To backfill an existing tag:
 
 ```sh
-gh workflow run publish-image.yml -f tag=v0.1.1
+gh workflow run publish-image.yml -f tag=v1.1.0
 ```
 
-Flow: share a link (or copy one and run from the menu bar) -> choose **Best / 720p / Audio / Data saver** -> POST `/download` -> menu: Save to Photos / Share / Save to Files. Server errors show the classified error plus its hint; Cloudflare Access pages show as alerts.
+Share a link or copy one and run ixian from the menu bar. Choose what to download.
+
+- **Audio only (M4A)** or **Audio only (MP3)** extracts the sound. Choose **Save to Files** or **Share**.
+- **Best video**, **720p video** or **Data saver** downloads the video. You can also **Save to Photos**.
+
+The shortcut sends the selection to `POST /download`. Server errors show the error and its hint. Cloudflare Access pages show as alerts.
 
 ## Config (env)
 
@@ -447,10 +474,12 @@ version=$(sed -n 's/^ARG YTDLP_VERSION=//p' Dockerfile)
 uv run --no-project --isolated --with "yt-dlp==$version" python -m unittest discover -s tests -v
 ```
 
-The integration test substitutes a loopback URL after validation, runs yt-dlp with the
-server's real arguments, pauses the transfer to verify progress, and compares the returned
-bytes for jobs and synchronous requests. The plugin tests use local URL and certificate
-fixtures. No platform access or credentials are required.
+The integration tests substitute a loopback URL after validation, run yt-dlp with the
+server's real arguments, pause a transfer to verify progress, and compare the returned
+bytes for jobs and synchronous requests. They also use ffmpeg to generate a short video
+and ffprobe to verify each audio download contains only the requested audio track.
+The plugin tests use local URL and certificate fixtures. No platform access or
+credentials are required.
 
 ### Cache benchmark
 

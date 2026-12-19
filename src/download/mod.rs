@@ -11,7 +11,7 @@ use crate::{
     cookies::{resolve_cookies, write_cookie_jar, InstagramSession, COOKIE_HINT},
     error::{ytdlp_failure, ApiError},
     jobs::{Job, JobWorker},
-    request::{Compatibility, DownloadRequest, Platform, SponsorBlock},
+    request::{Compatibility, DownloadRequest, Mode, Platform, SponsorBlock},
     scratch::Scratch,
 };
 use axum::http::StatusCode;
@@ -166,10 +166,10 @@ fn download_command(
         .arg(&prepared.selector)
         .arg("-o")
         .arg(dir.join("%(title)s [%(id)s].%(ext)s"));
-    if request.mode.is_audio() {
+    if let Mode::Audio(format) = request.mode {
         cmd.arg("-x")
             .arg("--audio-format")
-            .arg("m4a")
+            .arg(format.extension())
             .arg("--audio-quality")
             .arg("0");
     } else {
@@ -407,7 +407,7 @@ async fn fetch(
             )
             .job_code("no_output")
         })?;
-    let media = if request.compatibility == Compatibility::Quicktime {
+    let media = if request.compatibility() == Compatibility::Quicktime {
         let converted = ensure_quicktime(config, &media).await?;
         if converted != media && media.parent() == Some(dir.as_path()) {
             let _ = fs::remove_file(media).await;
@@ -438,18 +438,29 @@ async fn fetch(
     let name = media
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or(if request.mode.is_audio() {
-            "audio"
-        } else {
-            "video"
-        })
+        .unwrap_or(request.mode.name())
         .to_string();
-    let mime = if request.mode.is_audio() {
-        "audio/mp4".to_string()
-    } else {
-        mime_guess::from_path(&media)
+    let mime = match request.mode {
+        Mode::Audio(format) => {
+            // Don't label or cache a source video as audio if extraction was skipped.
+            if !media
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(format.extension()))
+            {
+                return Err(ApiError::bad_gateway(
+                    format!(
+                        "yt-dlp did not produce the requested .{} audio file",
+                        format.extension()
+                    ),
+                    Some("Check that ffmpeg and ffprobe are available to yt-dlp."),
+                )
+                .job_code("no_output"));
+            }
+            format.mime().to_string()
+        }
+        Mode::Video => mime_guess::from_path(&media)
             .first_or_octet_stream()
-            .to_string()
+            .to_string(),
     };
 
     Ok(Media {

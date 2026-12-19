@@ -45,6 +45,10 @@ jobs:
 
       - name: Test pinned yt-dlp and bundled plugins on loopback
         run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
           version=$(sed -n 's/^ARG YTDLP_VERSION=//p' Dockerfile)
           test -n "$version"
           python -m pip install "yt-dlp==$version"

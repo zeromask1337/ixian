@@ -125,9 +125,12 @@ fn maps_quality_presets_to_selectors() {
 
 #[test]
 fn parses_modes_qualities_containers_and_items() {
-    assert_eq!(Mode::parse(None).unwrap(), Mode::Video);
-    assert_eq!(Mode::parse(Some("audio")).unwrap(), Mode::Audio);
-    assert!(Mode::parse(Some("video ")).is_err());
+    assert_eq!(Mode::parse(None, None).unwrap(), Mode::Video);
+    assert_eq!(
+        Mode::parse(Some("audio"), None).unwrap(),
+        Mode::Audio(AudioFormat::M4a)
+    );
+    assert!(Mode::parse(Some("video "), None).is_err());
 
     assert_eq!(Quality::parse(Some("720")).unwrap(), Quality::P720);
     assert_eq!(Quality::parse(Some("data")).unwrap(), Quality::Data);

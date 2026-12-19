@@ -233,31 +233,74 @@ pub(crate) fn parse_platform(name: &str) -> Result<Platform, ApiError> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AudioFormat {
+    M4a,
+    Mp3,
+}
+
+impl AudioFormat {
+    pub(crate) fn extension(self) -> &'static str {
+        match self {
+            Self::M4a => "m4a",
+            Self::Mp3 => "mp3",
+        }
+    }
+
+    pub(crate) fn mime(self) -> &'static str {
+        match self {
+            Self::M4a => "audio/mp4",
+            Self::Mp3 => "audio/mpeg",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
     Video,
-    Audio,
+    Audio(AudioFormat),
 }
 
 impl Mode {
-    fn parse(value: Option<&str>) -> Result<Self, ApiError> {
-        match value.filter(|value| !value.is_empty()) {
-            None => Ok(Mode::Video),
-            Some(value) if value.eq_ignore_ascii_case("video") => Ok(Mode::Video),
-            Some(value) if value.eq_ignore_ascii_case("audio") => Ok(Mode::Audio),
-            Some(value) => Err(ApiError::bad_request(format!(
-                "unknown mode '{value}' (expected: video, audio)"
+    fn from_json(object: &Value) -> Result<Self, ApiError> {
+        let field = |key: &str| match object.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.as_str())),
+            Some(_) => Err(ApiError::bad_request(format!("'{key}' must be a string"))),
+        };
+        Self::parse(field("mode")?, field("audio_format")?)
+    }
+
+    fn parse(value: Option<&str>, audio_format: Option<&str>) -> Result<Self, ApiError> {
+        let mode = value.filter(|s| !s.is_empty()).unwrap_or("video");
+        let audio_format = audio_format.filter(|s| !s.is_empty());
+        if mode.eq_ignore_ascii_case("video") {
+            if audio_format.is_some() {
+                return Err(ApiError::bad_request("'audio_format' requires mode=audio"));
+            }
+            return Ok(Self::Video);
+        }
+        if !mode.eq_ignore_ascii_case("audio") {
+            return Err(ApiError::bad_request(format!(
+                "unknown mode '{mode}' (expected: video, audio)"
+            )));
+        }
+        match audio_format.unwrap_or("m4a") {
+            s if s.eq_ignore_ascii_case("m4a") => Ok(Self::Audio(AudioFormat::M4a)),
+            s if s.eq_ignore_ascii_case("mp3") => Ok(Self::Audio(AudioFormat::Mp3)),
+            other => Err(ApiError::bad_request(format!(
+                "unknown audio_format '{other}' (expected: m4a, mp3)"
             ))),
         }
     }
 
     pub(crate) fn is_audio(self) -> bool {
-        matches!(self, Mode::Audio)
+        matches!(self, Mode::Audio(_))
     }
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Mode::Video => "video",
-            Mode::Audio => "audio",
+            Mode::Audio(_) => "audio",
         }
     }
 }
@@ -514,25 +557,33 @@ pub(crate) struct DownloadRequest {
     pub(crate) inline: bool,
     pub(crate) embed: EmbedOptions,
     pub(crate) sponsorblock: SponsorBlock,
-    pub(crate) compatibility: Compatibility,
+    compatibility: Compatibility,
 }
 
 impl DownloadRequest {
+    /// QuickTime conversion targets video MP4 and would replace the extracted audio.
+    pub(crate) fn compatibility(&self) -> Compatibility {
+        if self.mode.is_audio() {
+            Compatibility::Off
+        } else {
+            self.compatibility
+        }
+    }
+
     /// The resolved selector already accounts for quality and overrides.
-    /// Audio extraction always produces m4a regardless of the video container.
+    /// Audio extraction uses its own format regardless of the video container.
     pub(crate) fn cache_variant(&self) -> String {
         format!(
             "{}:{}:{}:{}:{}:{}",
             self.mode.name(),
-            if self.mode.is_audio() {
-                "m4a"
-            } else {
-                self.container.name()
+            match self.mode {
+                Mode::Video => self.container.name(),
+                Mode::Audio(format) => format.extension(),
             },
             self.item,
             self.embed.tag(),
             self.sponsorblock.name(),
-            self.compatibility.name(),
+            self.compatibility().name(),
         )
     }
 }
@@ -602,7 +653,10 @@ pub(crate) fn download_request_from_query(uri: &Uri) -> Result<DownloadRequest, 
             .get("format")
             .filter(|format| !format.is_empty())
             .cloned(),
-        mode: Mode::parse(params.get("mode").map(String::as_str))?,
+        mode: Mode::parse(
+            params.get("mode").map(String::as_str),
+            params.get("audio_format").map(String::as_str),
+        )?,
         quality: Quality::parse(params.get("quality").map(String::as_str))?,
         container: Container::parse(params.get("container").map(String::as_str))?,
         item: parse_item(params.get("item").map(String::as_str))?,
@@ -693,7 +747,7 @@ pub(crate) fn download_request_from_json(body: &str) -> Result<DownloadRequest, 
             .and_then(Value::as_str)
             .filter(|format| !format.is_empty())
             .map(str::to_string),
-        mode: Mode::parse(object.get("mode").and_then(Value::as_str))?,
+        mode: Mode::from_json(&object)?,
         quality: Quality::parse(object.get("quality").and_then(Value::as_str))?,
         container: Container::parse(object.get("container").and_then(Value::as_str))?,
         item: item_from_json(object.get("item"))?,

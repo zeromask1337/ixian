@@ -112,6 +112,43 @@ async fn audio_mode_extracts_m4a() {
 }
 
 #[tokio::test]
+async fn audio_requests_do_not_serve_unconverted_video() {
+    let harness = Harness::new("ext=mp4");
+    let app = app(harness.config(Duration::from_secs(30)));
+    let uri = "/download?url=https://youtu.be/abc&mode=audio";
+    let (status, headers, body) = request(app, Method::GET, uri, None).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+    let error: Value = serde_json::from_slice(&body).unwrap();
+    assert!(error["error"].as_str().unwrap().contains("m4a"));
+}
+
+#[tokio::test]
+async fn mp3_download_uses_the_requested_selector_and_audio_headers() {
+    let harness = Harness::new("");
+    let app = app(harness.config(Duration::from_secs(30)));
+    let payload = json!({
+        "url": "https://youtu.be/abc",
+        "mode": "audio",
+        "audio_format": "mp3",
+        "format": "b[ext=mp4]",
+        "inline": true,
+    });
+    let (status, headers, _) =
+        request(app, Method::POST, "/download", Some(payload.to_string())).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "audio/mpeg");
+    assert_eq!(
+        headers[header::CONTENT_DISPOSITION],
+        "inline; filename*=UTF-8''fake.mp3"
+    );
+    let args = stdfs::read_to_string(harness.logs.path().join("args.txt")).unwrap();
+    assert_eq!(arg_value(&args, "-f"), "b[ext=mp4]");
+    assert_eq!(arg_value(&args, "--audio-format"), "mp3");
+}
+
+#[tokio::test]
 async fn maps_quality_and_container_args() {
     let harness = Harness::new("");
     let app = app(harness.config(Duration::from_secs(30)));
@@ -161,6 +198,10 @@ async fn rejects_invalid_presets() {
 
     for payload in [
         json!({ "url": "https://youtu.be/abc", "mode": "radio" }),
+        json!({ "url": "https://youtu.be/abc", "mode": true }),
+        json!({ "url": "https://youtu.be/abc", "mode": "audio", "audio_format": 1 }),
+        json!({ "url": "https://youtu.be/abc", "mode": "audio", "audio_format": "mp4" }),
+        json!({ "url": "https://youtu.be/abc", "mode": "video", "audio_format": "mp3" }),
         json!({ "url": "https://youtu.be/abc", "quality": "144" }),
         json!({ "url": "https://youtu.be/abc", "container": "mkv" }),
         json!({ "url": "https://youtu.be/abc", "item": 0 }),
