@@ -38,6 +38,20 @@ fn extraction_error(output: &process::Output, platform: Platform, jar: Option<&s
         output.status_code,
         jar.is_some().then_some(COOKIE_HINT),
     );
+    if platform == Platform::YouTube
+        && matches!(
+            error.status,
+            StatusCode::FORBIDDEN | StatusCode::BAD_GATEWAY
+        )
+        && output.stderr.contains("[youtube] [jsc] Error solving")
+    {
+        // The JavaScript stack trace otherwise fills the entire Shortcuts alert.
+        error.message = "YouTube player verification failed.".into();
+        error.hint = Some(
+            "Retry the download. If it keeps failing, update yt-dlp and yt-dlp-ejs on the server."
+                .into(),
+        );
+    }
     if platform == Platform::Instagram && error.status == StatusCode::UNAUTHORIZED {
         // Inspect the exact jar used by this request, even if the store rotated.
         let session = InstagramSession::from_jar(jar.unwrap_or_default());

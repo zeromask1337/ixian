@@ -32,7 +32,7 @@ docker run -d --init --name ixian -p 127.0.0.1:3000:3000 --restart unless-stoppe
 docker compose up -d
 ```
 
-Each stable release publishes `latest`, the full version (`1.1.0`), the minor version (`1.1`) and the release tag (`v1.1.0`). For immutable deploys, pin the digest.
+Each stable release publishes `latest`, the full version (`1.1.1`), the minor version (`1.1`) and the release tag (`v1.1.1`). For immutable deploys, pin the digest.
 
 ```sh
 docker pull ghcr.io/zeromask1337/ixian@sha256:<digest>
@@ -314,8 +314,8 @@ platform checks.
 ```json
 {
   "status": "ok",
-  "version": "1.1.0",
-  "ytdlp_version": "2026.10.26",
+  "version": "1.1.1",
+  "ytdlp_version": "2026.12.12",
   "active_jobs": 0,
   "cache_bytes": null,
   "disk_free_bytes": 41234567890,
@@ -389,19 +389,19 @@ Pass `--server URL --id ID --secret S` to bake values in instead of asking on im
 
 ```sh
 cargo run --bin build-shortcut
-gh release create v1.1.0 target/ixian.shortcut -t v1.1.0 --generate-notes
+gh release create v1.1.1 target/ixian.shortcut -t v1.1.1 --generate-notes
 ```
 
 Publishing the release also triggers the `Publish image` workflow, which builds `linux/amd64` + `linux/arm64` and pushes `ghcr.io/zeromask1337/ixian` (see [Docker](#docker)). To backfill an existing tag:
 
 ```sh
-gh workflow run publish-image.yml -f tag=v1.1.0
+gh workflow run publish-image.yml -f tag=v1.1.1
 ```
 
 Share a link or copy one and run ixian from the menu bar. Choose what to download.
 
-- **Audio only (M4A)** or **Audio only (MP3)** extracts the sound. Choose **Save to Files** or **Share**.
-- **Best video**, **720p video** or **Data saver** downloads the video. You can also **Save to Photos**.
+- Choose **Audio**, then **M4A** or **MP3**. After downloading, choose **Save to Files** or **Share**.
+- Choose **Video**, then **Best video**, **720p video** or **Data saver**. You can also **Save to Photos**.
 
 The shortcut sends the selection to `POST /download`. Server errors show the error and its hint. Cloudflare Access pages show as alerts.
 

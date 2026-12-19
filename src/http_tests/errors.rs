@@ -36,6 +36,29 @@ async fn shortcut_clients_get_error_json_with_200() {
 }
 
 #[tokio::test]
+async fn youtube_solver_failure_shows_a_short_message_in_shortcuts() {
+    let harness = Harness::new(
+        r#"echo 'WARNING: [youtube] [jsc] Error solving 2 challenge requests using "node" provider
+TypeError: a.addOnDisposeCallback is not a function
+    at eval (anonymous_script:4265:7)
+ERROR: unable to download video data: HTTP Error 403: Forbidden' >&2; exit 1"#,
+    );
+    let app = app(harness.config(Duration::from_secs(30)));
+    let (status, _, body) = request(
+        app,
+        Method::GET,
+        "/download?url=https://youtu.be/abc&mode=audio&soft=1",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let error: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(error["code"], 403);
+    assert_eq!(error["error"], "YouTube player verification failed.");
+    assert!(error["hint"].as_str().unwrap().contains("yt-dlp"));
+}
+
+#[tokio::test]
 async fn soft_query_asks_for_error_json_with_200() {
     let harness = Harness::new("echo 'extractor exploded' >&2; exit 1");
     let app = app(harness.config(Duration::from_secs(30)));

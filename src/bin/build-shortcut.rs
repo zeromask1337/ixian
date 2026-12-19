@@ -374,20 +374,35 @@ fn build_workflow(args: &Args) -> Value {
     let media = if args.test {
         download(&mut sc, "video", "best")
     } else {
-        let choices = [
-            ("Best video", "video", "best"),
-            ("720p video", "video", "720"),
-            ("Data saver", "video", "data"),
-            ("Audio only (M4A)", "audio", "m4a"),
-            ("Audio only (MP3)", "audio", "mp3"),
-        ];
-        let group = sc.menu_start("Download", &choices.map(|(title, ..)| title));
-        for (title, mode, preset) in choices {
+        let group = sc.menu_start("What would you like to download?", &["Audio", "Video"]);
+        let mut submenu = |title: &str, mode: &str, prompt: &str, choices: &[(&str, &str)]| {
             sc.menu_case(&group, title);
-            sc.variable("mode", mode);
-            // The last action's output becomes the menu result for the chosen branch.
-            download(&mut sc, mode, preset);
-        }
+            let titles: Vec<_> = choices.iter().map(|&(label, _)| label).collect();
+            let options = sc.menu_start(prompt, &titles);
+            for &(label, preset) in choices {
+                sc.menu_case(&options, label);
+                sc.variable("mode", mode);
+                // Both menus pass the selected download to the shared save actions.
+                download(&mut sc, mode, preset);
+            }
+            sc.menu_end(&options);
+        };
+        submenu(
+            "Audio",
+            "audio",
+            "Audio format",
+            &[("M4A", "m4a"), ("MP3", "mp3")],
+        );
+        submenu(
+            "Video",
+            "video",
+            "Video quality",
+            &[
+                ("Best video", "best"),
+                ("720p video", "720"),
+                ("Data saver", "data"),
+            ],
+        );
         sc.menu_end(&group)
     };
 
@@ -516,7 +531,9 @@ fn build_workflow(args: &Args) -> Value {
             "WFWorkflowIconGlyphNumber": 59511,
         },
         "WFWorkflowTypes": ["ActionExtension"],
-        "WFWorkflowInputContentItemClasses": ["WFURLContentItem", "WFStringContentItem"],
+        "WFWorkflowInputContentItemClasses": [
+            "WFURLContentItem", "WFStringContentItem", "WFSafariWebPageContentItem", "WFRichTextContentItem"
+        ],
         "WFWorkflowNoInputBehavior": {
             "Name": "WFWorkflowNoInputBehaviorGetClipboard",
             "Parameters": {},
@@ -595,6 +612,19 @@ mod tests {
     fn download_choices_post_the_selected_mode_and_preset() {
         let workflow = workflow(false);
         let actions = workflow["WFWorkflowActions"].as_array().unwrap();
+        let menus: Vec<_> = actions
+            .iter()
+            .filter_map(|a| a["WFWorkflowActionParameters"].get("WFMenuItems"))
+            .take(3)
+            .collect();
+        assert_eq!(
+            menus,
+            [
+                &json!(["Audio", "Video"]),
+                &json!(["M4A", "MP3"]),
+                &json!(["Best video", "720p video", "Data saver"]),
+            ]
+        );
         let mut choice = None;
         let mut downloads = Vec::new();
         for action in actions {
@@ -625,11 +655,11 @@ mod tests {
         assert_eq!(
             downloads,
             [
+                ("M4A", "audio", None, Some("m4a")),
+                ("MP3", "audio", None, Some("mp3")),
                 ("Best video", "video", Some("best"), None),
                 ("720p video", "video", Some("720"), None),
                 ("Data saver", "video", Some("data"), None),
-                ("Audio only (M4A)", "audio", None, Some("m4a")),
-                ("Audio only (MP3)", "audio", None, Some("mp3")),
             ]
         );
     }
