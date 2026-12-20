@@ -53,7 +53,7 @@ fn normalized_url_is_idempotent() {
         "vm.tiktok.com",
     ]);
     let segment = gens::constant_from([
-        "clip", "shorts", "embed", "live", "watch", "é", "a b", "a/b", "",
+        "clip", "shorts", "embed", "live", "watch", "é", "a b", "a/b", "", "%2F",
     ]);
     property(
         (host, gens::vec(segment, 0..=4), gens::string().max_len(12)),
@@ -68,15 +68,15 @@ fn normalized_url_is_idempotent() {
     .check();
 }
 
-// Known bug. A literal "%2F" in a path segment becomes a slash on the second pass.
-#[tear_pbt::test(seed = 42, failure_dir = "none")]
-#[should_panic(expected = "double-encoded slash: https://x.com/%252F")]
+#[tear_pbt::test(seed = 42)]
 fn double_encoded_slash_is_stable() {
     property(gens::alphanumeric().max_len(8), |_, prefix| {
         let url = format!("https://x.com/{prefix}%252F");
         let once = normalized_url(&url);
-        assert_eq!(normalized_url(&once), once, "double-encoded slash: {url}");
+        assert_eq!(once, url);
+        assert_eq!(normalized_url(&once), once);
     })
+    .example(String::new())
     .check();
 }
 

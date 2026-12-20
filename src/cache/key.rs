@@ -1,4 +1,5 @@
 use crate::request::Platform;
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS};
 use sha2::{Digest, Sha256};
 use url::Url;
 
@@ -87,44 +88,45 @@ pub(crate) fn normalized_url(raw: &str) -> String {
         }
     }
 
-    let mut path = percent_encoding::percent_decode_str(url.path())
-        .decode_utf8_lossy()
-        .into_owned();
-    while path.len() > 1 && path.ends_with('/') {
-        path.pop();
-    }
-    if path.is_empty() {
-        path.push('/');
-    }
-
     let mut pairs: Vec<(String, String)> = url
         .query_pairs()
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect();
 
+    // Split before decoding so an escaped slash stays inside its segment.
+    let segments = url
+        .path()
+        .trim_end_matches('/')
+        .split('/')
+        .map(|segment| percent_decode_str(segment).decode_utf8_lossy());
+    let mut parts = segments.clone().filter(|part| !part.is_empty());
     let youtube_id = if original_host == "youtu.be" || original_host.ends_with(".youtu.be") {
-        path.trim_start_matches('/')
-            .split('/')
-            .next()
-            .filter(|id| !id.is_empty())
-            .map(str::to_string)
+        parts.next()
     } else if canonical_host == Some("youtube.com") {
-        let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-        if segments.len() >= 2 && matches!(segments[0], "shorts" | "embed" | "live") {
-            Some(segments[1].to_string())
-        } else {
-            None
+        match parts.next().as_deref() {
+            Some("shorts" | "embed" | "live") => parts.next(),
+            _ => None,
         }
     } else {
         None
     };
     if let Some(id) = youtube_id {
-        path = "/watch".to_string();
         pairs.retain(|(key, _)| key != "v");
-        pairs.push(("v".to_string(), id));
+        pairs.push(("v".to_string(), id.into_owned()));
+        url.set_path("/watch");
+    } else {
+        // set_path interprets these bytes as URL syntax, even inside a segment.
+        const PATH_SYNTAX: &AsciiSet = &CONTROLS.add(b'%').add(b'/').add(b'\\');
+        let mut path = String::with_capacity(url.path().len());
+        for (index, segment) in segments.enumerate() {
+            if index != 0 {
+                path.push('/');
+            }
+            path.extend(utf8_percent_encode(&segment, PATH_SYNTAX));
+        }
+        url.set_path(&path);
     }
 
-    url.set_path(&path);
     pairs.retain(|(key, _)| !is_tracking_param(key));
     pairs.sort();
     let mut serializer = url::form_urlencoded::Serializer::new(String::new());
@@ -191,6 +193,27 @@ mod tests {
         assert_eq!(
             normalized_url("https://vm.tiktok.com/ZMabc/?is_from_webapp=1&sender_device=pc"),
             "https://tiktok.com/ZMabc"
+        );
+    }
+
+    #[test]
+    fn escaped_slashes_stay_in_their_path_segment() {
+        let key = |url| cache_key(Platform::X, url, DEFAULT_FORMAT, "video:mp4:1", None);
+        let literal = key("https://x.com/a%252Fb");
+        let escaped = key("https://x.com/a%2Fb");
+        let separator = key("https://x.com/a/b");
+        assert_ne!(literal, escaped);
+        assert_ne!(literal, separator);
+        assert_ne!(escaped, separator);
+        assert_eq!(escaped, key("https://x.com/%61%2fb/"));
+
+        assert_eq!(
+            normalized_url("https://youtu.be/a%2Fb?si=share"),
+            "https://youtube.com/watch?v=a%2Fb"
+        );
+        assert_eq!(
+            normalized_url("https://www.youtube.com/shorts/a%252Fb/"),
+            "https://youtube.com/watch?v=a%252Fb"
         );
     }
 
