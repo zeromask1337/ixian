@@ -478,9 +478,7 @@ PBT_SEED=11 PBT_MAX_RUNS=1000 cargo test --locked --bin ixian tear_props
 ```
 
 For a failure, copy the printed `PBT_REPLAY=...` command to replay that property alone.
-tear saves failures in `.tear-failures/`. One expected failure tracks a literal
-`%2F` in a path segment. Normalizing `https://x.com/%252F` twice changes the path
-again. Remove the `#[should_panic]` on `double_encoded_slash_is_stable` when fixed.
+tear saves failures in `.tear-failures/`.
 
 The [Rust host](src/jobs/tear.rs) runs separately through the [tear CLI](https://github.com/anomalyco/tear).
 Install the version pinned in Cargo and run both models as CI does.
