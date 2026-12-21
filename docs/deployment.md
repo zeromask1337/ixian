@@ -20,7 +20,7 @@ Listens on `http://127.0.0.1:3000` by default.
 
 ## Docker
 
-Every GitHub release publishes a multi-arch (`linux/amd64`, `linux/arm64`) image to GitHub Container Registry:
+The [Release workflow](releases.md) publishes a multi-arch (`linux/amd64`, `linux/arm64`) image to GitHub Container Registry:
 
 ```sh
 docker run -d --init --name ixian -p 127.0.0.1:3000:3000 --restart unless-stopped \
@@ -39,7 +39,7 @@ Each stable release publishes `latest`, the full version (`1.1.1`), the minor ve
 docker pull ghcr.io/zeromask1337/ixian@sha256:<digest>
 ```
 
-The digest for each release is in the **Publish image** workflow run summary (Actions -> Publish image).
+Find the verified digest in the **Release** run summary and in new GitHub release notes.
 
 To build locally instead:
 
@@ -56,7 +56,7 @@ e.g. `-e YTDLP_FORMAT='bv*+ba/b'`.
 yt-dlp is pinned with the `YTDLP_VERSION` build arg so extractor behavior does not change between
 builds of the same source. The
 [`Bump yt-dlp`](../.github/workflows/bump-ytdlp.yml) workflow checks PyPI daily and opens a PR when a
-new release appears; merge it and cut a release so **Publish image** builds the new pin.
+new release appears. After merging, include the new pin in the next [release](releases.md).
 
 Mount a volume at `/data/cookies` to persist the [cookie store](cookies.md#cookie-store) across restarts:
 
@@ -112,8 +112,9 @@ kill yt-dlp/ffmpeg process groups, then remove temp dirs.
 ## CI
 
 [CI](../.github/workflows/ci.yml) runs Rust formatting, Clippy, unit, HTTP and tear tests, then
-the bundled plugin and loopback tests with the Dockerfile's yt-dlp pin on pushes and pull
-requests. [Publish image](../.github/workflows/publish-image.yml) handles multi-arch GHCR publishing.
+the bundled plugin and loopback tests with the Dockerfile's yt-dlp pin on master pushes and pull
+requests. [Release](../.github/workflows/release.yml) rehearses packaging on relevant PRs
+and repeats CI on manual dispatch.
 
 [`bump-ytdlp.yml`](../.github/workflows/bump-ytdlp.yml) runs daily, compares the Dockerfile's pinned
 `YTDLP_VERSION` with PyPI, and opens a PR when a newer yt-dlp exists.

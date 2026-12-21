@@ -29,15 +29,8 @@ cargo run --bin build-shortcut        # -> target/ixian.shortcut
 open target/ixian.shortcut
 ```
 
-Pass `--server URL --id ID --secret S` to bake values in instead of asking on import. To publish a release:
+Pass `--server URL --id ID --secret S` to bake values in instead of asking on import.
 
-```sh
-cargo run --bin build-shortcut
-gh release create v1.1.1 target/ixian.shortcut -t v1.1.1 --generate-notes
-```
-
-Publishing the release also triggers the `Publish image` workflow, which builds `linux/amd64` + `linux/arm64` and pushes `ghcr.io/zeromask1337/ixian` (see [Docker](deployment.md#docker)). To backfill an existing tag:
-
-```sh
-gh workflow run publish-image.yml -f tag=v1.1.1
-```
+Keep personalized builds private. For public distribution, follow the
+[release handoff](releases.md). The Mac helper signs a fresh generic build
+with all three import questions and stages it in a GitHub draft.
