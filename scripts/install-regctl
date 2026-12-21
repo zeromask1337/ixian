@@ -1,0 +1,13 @@
+#!/bin/bash
+set -euo pipefail
+
+case $(uname -m) in
+  x86_64) arch=amd64; hash=5d29de7d03b04b50e03d7504bf57430d0d0cb434ffa126989b09960f1b0180e4 ;;
+  aarch64) arch=arm64; hash=e9fff169d2e659241f04d385306d1c2bf057d2e0de607367c9f7506c9787014d ;;
+  *) exit 1 ;;
+esac
+cd "$RUNNER_TEMP"
+curl -fsSL --retry 3 "https://github.com/regclient/regclient/releases/download/v0.12.0/regctl-linux-$arch" -o regctl
+echo "$hash  regctl" | sha256sum --check
+chmod +x regctl
+echo "$RUNNER_TEMP" >> "$GITHUB_PATH"

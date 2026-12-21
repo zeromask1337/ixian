@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Run only on a trusted, signed-in Mac after reviewing the release commit."""
+
+import hashlib
+from pathlib import Path
+import subprocess
+import tempfile
+
+from release import REPO, notes, require, run, validate_shortcut, version_at
+
+require(not run("git", "status", "--porcelain"), "Use a clean checkout")
+sha = run("git", "rev-parse", "HEAD")
+require(run("git", "ls-remote", "origin", "refs/heads/master").split()[0] == sha,
+        "Check out the current origin/master commit")
+version = version_at(sha)
+tag = f"v{version}"
+notes(version)
+require(not run("git", "ls-remote", "origin", f"refs/tags/{tag}"), "Tag already exists")
+with tempfile.TemporaryDirectory() as tmp:
+    asset = Path(tmp, "ixian.shortcut")
+    subprocess.run(["cargo", "run", "--locked", "--bin", "build-shortcut", "--",
+                    "--out", asset], check=True)
+    data = asset.read_bytes()
+    checksum = hashlib.sha256(data).hexdigest()
+    validate_shortcut(data, checksum)
+    print(f"{tag} at {sha}\nshortcut_sha256={checksum}", flush=True)
+    subprocess.run(["gh", "release", "create", tag, "--repo", REPO, "--draft", "--target", sha,
+                    "--title", tag, "--notes-file", f".github/releases/{tag}.md", asset], check=True)

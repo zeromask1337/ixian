@@ -66,7 +66,7 @@ jobs:
           git push -u origin "$branch"
           body=$(printf '%s\n\n%s\n\n%s\n' \
             "Automated PyPI check: yt-dlp \`${CURRENT}\` -> \`${VERSION}\`." \
-            "yt-dlp is pinned in the Dockerfile so extractor behavior does not change between builds of the same source. Merging this PR makes the next tagged release use the new version; cut a release so **Publish image** builds and publishes it." \
+            "yt-dlp is pinned in the Dockerfile so extractor behavior does not change between builds of the same source. After merge, include this pin in the next Cargo version and follow docs/releases.md to run **Release**." \
             "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
           gh pr create \
             --base master \

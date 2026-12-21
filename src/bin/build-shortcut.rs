@@ -609,6 +609,19 @@ mod tests {
     }
 
     #[test]
+    fn public_shortcut_prompts_for_server_and_both_credentials() {
+        let workflow = workflow(false);
+        let questions = workflow["WFWorkflowImportQuestions"].as_array().unwrap();
+        assert_eq!(questions.len(), 3);
+        for (i, default) in [DEFAULT_SERVER, "", ""].into_iter().enumerate() {
+            assert_eq!(questions[i]["ActionIndex"], i);
+            assert_eq!(questions[i]["DefaultValue"], default);
+            let action = &workflow["WFWorkflowActions"][i]["WFWorkflowActionParameters"];
+            assert_eq!(action["WFTextActionText"], default);
+        }
+    }
+
+    #[test]
     fn download_choices_post_the_selected_mode_and_preset() {
         let workflow = workflow(false);
         let actions = workflow["WFWorkflowActions"].as_array().unwrap();
