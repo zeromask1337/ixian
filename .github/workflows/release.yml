@@ -20,7 +20,7 @@ on:
         default: true
         required: true
       shortcut_sha256:
-        description: SHA-256 printed by scripts/stage-shortcut (new live release only)
+        description: SHA-256 from scripts/stage-shortcut (only needed when build-shortcut.rs changed)
         type: string
       recover_tag:
         description: Image-only recovery for a published stable tag (vX.Y.Z)
@@ -71,11 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+        include: ${{ github.event_name == 'pull_request' && fromJson('[{"arch":"amd64","runner":"ubuntu-latest"}]') || fromJson('[{"arch":"amd64","runner":"ubuntu-latest"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]') }}
     env:
       SHA: ${{ needs.plan.outputs.sha }}
       VERSION: ${{ needs.plan.outputs.version }}
@@ -110,6 +106,7 @@ jobs:
           sbom: true
       - run: python3 scripts/images.py verify "${{ matrix.arch }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: native-${{ matrix.arch }}
           path: native/
@@ -120,6 +117,7 @@ jobs:
 
   assemble:
     needs: [plan, native]
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       digest: ${{ steps.index.outputs.digest }}
@@ -145,20 +143,21 @@ jobs:
         run: python3 scripts/images.py assemble
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
-        if: github.event.inputs.dry_run == 'false' && !needs.plan.outputs.existing
+        if: inputs.dry_run == false && !needs.plan.outputs.existing
         with:
           name: candidate-${{ github.run_attempt }}
           path: candidate/
           compression-level: 0
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
 
   publish:
     needs: [checks, plan, assemble]
     if: >-
-      github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'false' &&
+      github.event_name == 'workflow_dispatch' && inputs.dry_run == false &&
       github.repository == 'zeromask1337/ixian' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
       packages: write

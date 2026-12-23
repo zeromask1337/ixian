@@ -8,10 +8,12 @@ import plistlib
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 REPO = "zeromask1337/ixian"
 IMAGE = f"ghcr.io/{REPO}"
+SHORTCUT_SOURCE = "src/bin/build-shortcut.rs"
 VERSION = r"(?:0|[1-9][0-9]*)"
 STABLE = re.compile(rf"{VERSION}\.{VERSION}\.{VERSION}")
 
@@ -47,12 +49,44 @@ def version_at(sha):
     return version
 
 
+def notes_path(version):
+    return Path(f".github/releases/v{version}.md")
+
+
 def notes(version):
-    path = Path(f".github/releases/v{version}.md")
+    path = notes_path(version)
     require(path.is_file() and not path.is_symlink(), f"Missing {path}")
     body = path.read_text().strip()
     require(re.search(r"^- .*\w", body, re.M), f"Add release bullets in {path}")
     return body
+
+
+def resolve_notes(version, prev_tag, sha):
+    path = notes_path(version)
+    if path.exists() or path.is_symlink():
+        return notes(version)
+    args = ["releases/generate-notes", "-f", f"tag_name=v{version}", "-f", f"target_commitish={sha}"]
+    if prev_tag:
+        args.extend(["-f", f"previous_tag_name={prev_tag}"])
+    body = api(*args).get("body", "").strip()
+    require(body, "Generated release notes were empty")
+    return body
+
+
+def number(version):
+    return tuple(map(int, version.split(".")))
+
+
+def latest_stable_tag(tags):
+    stable = [t for t in tags if t.startswith("v") and STABLE.fullmatch(t[1:])]
+    return max(stable, key=lambda t: number(t[1:]), default="")
+
+
+def shortcut_changed(prev_tag, sha):
+    if not prev_tag:
+        return True
+    diff = run("git", "diff", "--name-only", f"{prev_tag}..{sha}", "--", SHORTCUT_SOURCE)
+    return bool(diff.strip())
 
 
 def existing_image(version, tags):
@@ -83,13 +117,28 @@ def plan():
         existing = existing_image(version, run("regctl", "tag", "ls", IMAGE).splitlines())
     summary(f"### v{version} at {sha}\n\nImage: {existing or 'new native builds'}")
     if not recovery:
-        if live or Path(f".github/releases/v{version}.md").exists():
+        path = notes_path(version)
+        if path.exists() or path.is_symlink():
             summary(notes(version))
         else:
-            summary(f"Add .github/releases/v{version}.md before publication.")
-        if live:
-            require(re.fullmatch("[0-9a-f]{64}", os.environ["SHORTCUT_SHA256"]),
-                    "Supply the hash printed by scripts/stage-shortcut")
+            summary(f"Notes: auto-generated via GitHub (add `{path}` to override).")
+
+        git_tags = run("git", "tag", "--list", "v*").splitlines()
+        prev = latest_stable_tag([t for t in git_tags if t != f"v{version}"])
+        changed = shortcut_changed(prev, sha)
+        checksum = os.environ.get("SHORTCUT_SHA256", "").strip()
+        if checksum:
+            require(re.fullmatch("[0-9a-f]{64}", checksum),
+                    "Supply the 64-character SHA-256 printed by scripts/stage-shortcut")
+            summary(f"Shortcut: staged draft (`{checksum}`)")
+        elif changed:
+            message = (f"{SHORTCUT_SOURCE} changed since {prev or 'initial commit'}; "
+                       "run scripts/stage-shortcut on a signed-in Mac and pass shortcut_sha256.")
+            if live:
+                require(False, message)
+            summary(f"Shortcut: {message}")
+        else:
+            summary(f"Shortcut: carry forward verified `ixian.shortcut` from `{prev}`.")
     output(sha=sha, version=version, existing=existing)
 
 
@@ -102,9 +151,35 @@ def validate_shortcut(data, expected):
             "Missing Shortcut certificate chain")
 
 
-def draft(tag, sha, checksum):
+def download_asset(asset_id):
+    return subprocess.check_output(["gh", "api", f"repos/{REPO}/releases/assets/{asset_id}",
+                                    "-H", "Accept: application/octet-stream"])
+
+
+def carry_forward_shortcut(prev_tag):
+    require(prev_tag, "No previous stable release to carry forward ixian.shortcut from")
+    release = api(f"releases/tags/{prev_tag}")
+    require(not release["draft"] and not release["prerelease"] and release["tag_name"] == prev_tag,
+            f"Previous release {prev_tag} is not a published stable release")
+    assets = [a for a in release.get("assets", []) if a["name"] == "ixian.shortcut"]
+    require(len(assets) == 1, f"Expected ixian.shortcut on {prev_tag}")
+    asset = assets[0]
+    digest = asset.get("digest", "")
+    require(asset["state"] == "uploaded" and digest.startswith("sha256:"),
+            f"Unexpected ixian.shortcut metadata on {prev_tag}")
+    checksum = digest.removeprefix("sha256:")
+    data = download_asset(asset["id"])
+    validate_shortcut(data, checksum)
+    return data, checksum
+
+
+def find_releases(tag):
     releases = api("releases?per_page=100", "--paginate", "--slurp")
-    matches = [r for page in releases for r in page if r["tag_name"] == tag]
+    return [r for page in releases for r in page if r["tag_name"] == tag]
+
+
+def draft(tag, sha, checksum):
+    matches = find_releases(tag)
     require(len(matches) == 1, f"Expected one staged draft for {tag}")
     release = matches[0]
     require(release["draft"] and not release["prerelease"] and release["target_commitish"] == sha,
@@ -112,14 +187,28 @@ def draft(tag, sha, checksum):
     asset, = release["assets"]
     require(asset["name"] == "ixian.shortcut" and asset["state"] == "uploaded"
             and asset["digest"] == f"sha256:{checksum}", "Unexpected draft asset")
-    data = subprocess.check_output(["gh", "api", f"repos/{REPO}/releases/assets/{asset['id']}",
-                                    "-H", "Accept: application/octet-stream"])
-    validate_shortcut(data, checksum)
+    validate_shortcut(download_asset(asset["id"]), checksum)
     return release["id"]
 
 
-def number(version):
-    return tuple(map(int, version.split(".")))
+def stage_carry_forward_draft(tag, sha, data, checksum):
+    matches = find_releases(tag)
+    if matches:
+        require(len(matches) == 1, f"Expected at most one draft for {tag}")
+        release = matches[0]
+        require(release["draft"] and not release["prerelease"] and release["target_commitish"] == sha,
+                "Wrong draft target or already published")
+        assets = release.get("assets", [])
+        if assets:
+            return draft(tag, sha, checksum)
+    else:
+        api("releases", "-f", f"tag_name={tag}", "-f", f"name={tag}",
+            "-f", f"target_commitish={sha}", "-F", "draft=true")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp, "ixian.shortcut")
+        path.write_bytes(data)
+        subprocess.run(["gh", "release", "upload", tag, str(path), "--repo", REPO], check=True)
+    return draft(tag, sha, checksum)
 
 
 def aliases(version, tags):
@@ -148,19 +237,30 @@ def publish():
     if not os.environ["EXISTING"]:
         require(run("regctl", "image", "digest", "ocidir://candidate:verified") == digest,
                 "Unexpected candidate digest")
+
+    git_tags = run("git", "tag", "--list", "v*").splitlines()
+    prev = latest_stable_tag([t for t in git_tags if t != tag])
+    carried_from = ""
     if recovery:
         require(recovery == tag and recovery_commit(tag) == sha, "Recovery tag changed")
     else:
         require(sha == os.environ["GITHUB_SHA"], "Wrong release commit")
-        body = notes(version)
-        checksum = os.environ["SHORTCUT_SHA256"]
-        release_id = draft(tag, sha, checksum)
+        body = resolve_notes(version, prev, sha)
+        checksum = os.environ.get("SHORTCUT_SHA256", "").strip()
+        if checksum:
+            release_id = draft(tag, sha, checksum)
+        else:
+            require(not shortcut_changed(prev, sha),
+                    f"{SHORTCUT_SOURCE} changed since {prev or 'initial commit'}; "
+                    "run scripts/stage-shortcut on a signed-in Mac and pass shortcut_sha256.")
+            shortcut_data, checksum = carry_forward_shortcut(prev)
+            carried_from = prev
+            release_id = stage_carry_forward_draft(tag, sha, shortcut_data, checksum)
 
     tags = run("regctl", "tag", "ls", IMAGE).splitlines()
     current = existing_image(version, tags)
     require(current == os.environ["EXISTING"] and (not current or current == digest),
             "Image changed since verification. Start a fresh run.")
-    git_tags = run("git", "tag", "--list", "v*").splitlines()
     floating = aliases(version, tags + git_tags)
     if not recovery:
         require(floating, "New releases must be newer than previous versions")
@@ -183,7 +283,8 @@ def publish():
         if tag not in git_tags:
             api("git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
         require(api(f"commits/{tag}")["sha"] == sha, "Git tag changed")
-        body += f"\n\nImage: `{pinned}`\n\nixian.shortcut SHA-256: `{checksum}`"
+        shortcut_note = f" (unchanged from {carried_from})" if carried_from else ""
+        body += f"\n\nImage: `{pinned}`\n\nixian.shortcut SHA-256: `{checksum}`{shortcut_note}"
         published = api(f"releases/{release_id}", "-X", "PATCH", "-F", "draft=false",
                         "-f", f"name={tag}", "-f", f"body={body}", "-f", "make_latest=true")
         require(not published["draft"] and published["tag_name"] == tag
