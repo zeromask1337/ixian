@@ -1,86 +1,82 @@
 # Releasing Ixian
 
-[Release](../.github/workflows/release.yml) replaces **Publish image**. Let any
-old runs finish before switching. Stop using the release editor to publish,
-and retire any calls to the old workflow. Publishing a GitHub release no
-longer starts an image build. Only a manual run on this repository's
-`master` with `dry_run=false` can publish. Keep this workflow the sole writer
-of stable GHCR tags.
+[Release](../.github/workflows/release.yml) builds, verifies, and publishes both
+multi-arch GHCR images and the signed `ixian.shortcut` release asset. Only a
+manual dispatch on `zeromask1337/ixian` `master` with `dry_run=false` (guarded
+by the master-only `release` GitHub environment) can publish.
 
-## Prepare and rehearse
+## Routine server / yt-dlp release (no Mac required)
 
-1. In a PR, update the package version in Cargo.toml and the corresponding
-   Cargo.lock entry. Use a new stable X.Y.Z. Add reviewed user-facing Markdown
-   bullets to `.github/releases/vX.Y.Z.md`. The current 1.1.1 is already released.
-2. CI checks every PR. Changes to the image, source, release scripts, notes
-   or workflows also build both native images and assemble a local OCI index.
-   A failed builder or smoke test blocks assembly. The release workflow's
-   duplicate CI job and privileged job skip on PRs. For automated yt-dlp PRs
-   see the token caveat in [Bump yt-dlp](../.github/workflows/bump-ytdlp.yml).
-3. After merge, run `gh workflow run release.yml --ref master` and check the
-   summary for the commit and version. Dispatch runs CI too. Rehearsals need
-   no draft, signing credentials or registry write access. They create no
-   tags and retain temporary Actions artifacts for one day.
+When `src/bin/build-shortcut.rs` has not changed since the previous stable tag,
+CI automatically carries forward and re-verifies the signed `ixian.shortcut`
+from the latest published release.
 
-## Stage on a signed-in Mac
+1. In a PR, bump `version` in `Cargo.toml` and `Cargo.lock` to a new stable
+   `X.Y.Z`. Optionally add curated Markdown bullets in
+   `.github/releases/vX.Y.Z.md` — if omitted, GitHub auto-generates release
+   notes from merged PRs.
+2. PR CI runs Rust, Tear, release safeguards, and loopback tests; `Release`
+   also builds and smoke-tests the native `linux/amd64` image.
+3. After squash-merging to `master`, rehearse the full dual-arch (`amd64` +
+   `arm64`) build and OCI assembly:
 
-Use a clean checkout of that same master commit, Python 3.11+, Rust, GitHub
-CLI with release access and an iCloud login for public Shortcut signing.
-Review the commit and run from the repository root.
+   ```sh
+   gh workflow run release.yml --ref master
+   ```
 
-```sh
-scripts/stage-shortcut
-```
+4. Publish when ready (leaving `shortcut_sha256` and `recover_tag` empty):
 
-The helper signs only the generic build with `shortcuts sign --mode anyone`.
-It prints the version, commit and SHA-256 and creates a draft targeting that
-commit with only `ixian.shortcut`. Keep the printed checksum. Never substitute
-a personalized Shortcut or put Apple credentials on a runner. Download the
-draft asset on the Mac and check that Shortcuts accepts it and shows the
-server, client ID and secret import questions. Cancel before importing.
+   ```sh
+   gh workflow run release.yml --ref master -f dry_run=false
+   ```
 
-## Publish
+## When `src/bin/build-shortcut.rs` changed (Mac signing handoff)
 
-Confirm the draft target and master still match the rehearsed SHA. In
-**Actions → Release → Run workflow**, select master, paste the helper's
-`shortcut_sha256`, leave `recover_tag` empty and uncheck `dry_run`.
+If `src/bin/build-shortcut.rs` changed since the previous stable tag, live
+publication refuses to proceed without a freshly signed Shortcut from a
+signed-in Mac:
 
-The job verifies the draft, asset name, bytes, GitHub checksum and signed
-archive header. The trusted Mac and operator verify the Apple signature and
-generic contents. CI cannot inspect the encrypted workflow. The only write
-job uses the repository token with contents and packages write permissions.
-No additional release secrets are needed.
+1. Check out the exact `origin/master` commit on a clean Mac with Python 3.11+,
+   Rust, `gh` CLI, and an iCloud login, then run:
 
-Both native runners exercise the actual image manifest by digest and check
-its labels and health response. The index includes both tested manifests and
-their SBOM and provenance attestations. The job verifies the full GHCR tags,
-tags the tested commit, publishes the draft with the reviewed notes, image
-digest and Shortcut checksum, then promotes the minor alias and `latest`.
-The live concurrency group covers the entire run across versions. Check
-the run summary, release asset link and image digest after publication.
+   ```sh
+   scripts/stage-shortcut
+   ```
+
+2. The helper signs the generic build (`shortcuts sign --mode anyone`), prints
+   `shortcut_sha256`, and stages a GitHub draft containing `ixian.shortcut`.
+   Download the draft asset on the Mac to verify Shortcuts shows the three
+   import prompts, then cancel before importing.
+3. Dispatch **Release** on `master` with `dry_run=false` and the printed
+   `shortcut_sha256`.
+
+## What the release pipeline guarantees
+
+- Both native runners (`ubuntu-latest` for `amd64`, `ubuntu-24.04-arm` for
+  `arm64`) verify image labels, SBOM, provenance attestations, and `/healthz`
+  before assembling the OCI index.
+- Immutable GHCR tags (`X.Y.Z` and `vX.Y.Z`) are pushed and verified by digest
+  before tagging Git and publishing the GitHub Release; floating aliases
+  (`X.Y` and `latest`) move only after GitHub publication succeeds and never
+  move backwards.
+- Live runs are serialized via concurrency group and isolated behind the
+  master-only `release` environment.
 
 ## Recovery
 
-- Before GitHub publication, retry the same workflow run with the same
-  draft and checksum. Rerun **all jobs** to refresh expired artifacts and
-  registry state. A new dispatch also works if master still matches.
-  If master advanced, the original run retains its SHA. Never move a tag
-  or replace a published asset. Conflicting digests, stale drafts and
-  mismatched commits need investigation.
-- After GitHub publication, use image-only recovery on master. Rehearse
-  first, then repeat with `-f dry_run=false` to repair missing tags.
+- **Before GitHub publication:** rerun **all jobs** on the original workflow
+  run (or dispatch again if `master` has not moved). Existing verified drafts
+  and GHCR tags are reused idempotently without overwriting published assets.
+- **After GitHub publication (image-only repair):** rehearse, then publish with
+  `recover_tag`:
 
   ```sh
   gh workflow run release.yml --ref master -f recover_tag=v1.1.1
+  gh workflow run release.yml --ref master -f recover_tag=v1.1.1 -f dry_run=false
   ```
 
-  Recovery requires a published stable release, a tag in master's history
-  and a matching Cargo version. It leaves GitHub releases and Shortcuts alone.
-  If either full image tag exists, both runners retest that exact index.
-  Only missing full tags are added. If both are missing, the builders use
-  the tagged commit. A backfill below the newest version leaves **all**
-  floating aliases untouched. The newest version can repair aliases after
-  partial publication. Legacy releases that lack matching Cargo metadata,
-  labels, attestations or versioned health checks fail closed.
+  Recovery verifies the published stable tag and Cargo version, retests any
+  existing digest (or rebuilds from the tagged commit), repairs missing full
+  tags, and never rolls back `latest` or minor aliases for older versions.
 
-Run `python3 scripts/test_release.py -v` for offline failure tests.
+Run `python3 scripts/test_release.py -v` for offline safeguard tests.
