@@ -1,8 +1,8 @@
 # Apple Shortcut
 
-Install the latest signed build from [GitHub Releases](https://github.com/zeromask1337/ixian/releases/latest):
+Install the latest signed build from [GitHub Releases](https://github.com/zeromask-labs/ixian/releases/latest):
 
-1. Open the [latest `ixian.shortcut`](https://github.com/zeromask1337/ixian/releases/latest/download/ixian.shortcut) on your iPhone.
+1. Open the [latest `ixian.shortcut`](https://github.com/zeromask-labs/ixian/releases/latest/download/ixian.shortcut) on your iPhone.
 2. Tap the download, then open it from **Files -> Downloads**.
 3. Tap **Add Shortcut**.
 
