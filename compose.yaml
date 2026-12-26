@@ -1,6 +1,6 @@
 services:
   ixian:
-    image: ghcr.io/zeromask1337/ixian:latest
+    image: ghcr.io/zeromask-labs/ixian:latest
     # build: .
     container_name: ixian
     # --init equivalent: reap zombies left by yt-dlp/ffmpeg and forward SIGTERM.

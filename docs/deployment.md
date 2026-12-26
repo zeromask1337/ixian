@@ -24,7 +24,7 @@ The [Release workflow](releases.md) publishes a multi-arch (`linux/amd64`, `linu
 
 ```sh
 docker run -d --init --name ixian -p 127.0.0.1:3000:3000 --restart unless-stopped \
-  ghcr.io/zeromask1337/ixian:latest
+  ghcr.io/zeromask-labs/ixian:latest
 ```
 
 `--init` reaps zombies left by yt-dlp/ffmpeg and forwards `SIGTERM` to the server. Or use the sample [`compose.yaml`](../compose.yaml) (already sets `init: true`, a temp volume and a shutdown grace period):
@@ -36,7 +36,7 @@ docker compose up -d
 Each stable release publishes `latest`, the full version (`1.1.1`), the minor version (`1.1`) and the release tag (`v1.1.1`). For immutable deploys, pin the digest.
 
 ```sh
-docker pull ghcr.io/zeromask1337/ixian@sha256:<digest>
+docker pull ghcr.io/zeromask-labs/ixian@sha256:<digest>
 ```
 
 Find the verified digest in the **Release** run summary and in new GitHub release notes.
@@ -64,7 +64,7 @@ Mount a volume at `/data/cookies` to persist the [cookie store](cookies.md#cooki
 docker run -d --init --name ixian -p 127.0.0.1:3000:3000 --restart unless-stopped \
   -v ixian-cookies:/data/cookies \
   -e IXIAN_TOKEN='change-me' \
-  ghcr.io/zeromask1337/ixian:latest
+  ghcr.io/zeromask-labs/ixian:latest
 ```
 
 For a bind mount, make it writable by the container user (uid/gid `1000`):

@@ -11,7 +11,7 @@ import sys
 import tempfile
 import tomllib
 
-REPO = "zeromask1337/ixian"
+REPO = "zeromask-labs/ixian"
 IMAGE = f"ghcr.io/{REPO}"
 SHORTCUT_SOURCE = "src/bin/build-shortcut.rs"
 VERSION = r"(?:0|[1-9][0-9]*)"

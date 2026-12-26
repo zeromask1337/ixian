@@ -46,8 +46,8 @@ jobs:
   plan:
     if: >-
       github.event_name == 'pull_request' || inputs.dry_run ||
-      (github.repository == 'zeromask1337/ixian' && github.ref == 'refs/heads/master')
-    runs-on: ubuntu-latest
+      (github.repository == 'zeromask-labs/ixian' && github.ref == 'refs/heads/master')
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
       sha: ${{ steps.plan.outputs.sha }}
       version: ${{ steps.plan.outputs.version }}
@@ -71,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ github.event_name == 'pull_request' && fromJson('[{"arch":"amd64","runner":"ubuntu-latest"}]') || fromJson('[{"arch":"amd64","runner":"ubuntu-latest"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]') }}
+        include: ${{ github.event_name == 'pull_request' && fromJson('[{"arch":"amd64","runner":"blacksmith-2vcpu-ubuntu-2604"}]') || fromJson('[{"arch":"amd64","runner":"blacksmith-2vcpu-ubuntu-2604"},{"arch":"arm64","runner":"blacksmith-2vcpu-ubuntu-2404-arm"}]') }}
     env:
       SHA: ${{ needs.plan.outputs.sha }}
       VERSION: ${{ needs.plan.outputs.version }}
@@ -87,9 +87,11 @@ jobs:
           ref: ${{ env.SHA }}
           path: source
           persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: useblacksmith/setup-docker-builder@06dd9c83a5d541274d2e3ac67625560979275267 # v2.4.0
         if: env.EXISTING == ''
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          cache-key: Dockerfile
+      - uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2.3.0
         if: env.EXISTING == ''
         with:
           context: source
@@ -100,8 +102,6 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=v${{ env.VERSION }}
             org.opencontainers.image.revision=${{ env.SHA }}
-          cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
           provenance: mode=max
           sbom: true
       - run: python3 scripts/images.py verify "${{ matrix.arch }}"
@@ -118,7 +118,7 @@ jobs:
   assemble:
     needs: [plan, native]
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
       digest: ${{ steps.index.outputs.digest }}
       artifact: ${{ steps.upload.outputs.artifact-id }}
@@ -155,8 +155,8 @@ jobs:
     needs: [checks, plan, assemble]
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.dry_run == false &&
-      github.repository == 'zeromask1337/ixian' && github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
+      github.repository == 'zeromask-labs/ixian' && github.ref == 'refs/heads/master'
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     environment: release
     permissions:
       contents: write

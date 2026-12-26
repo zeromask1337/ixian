@@ -6,7 +6,7 @@ Self-hosted yt-dlp server in Rust — one HTTP API for video, audio and metadata
 
 ```sh
 docker run -d --init --name ixian -p 127.0.0.1:3000:3000 --restart unless-stopped \
-  ghcr.io/zeromask1337/ixian:latest
+  ghcr.io/zeromask-labs/ixian:latest
 ```
 
 [API](docs/api.md) · [Cookies](docs/cookies.md) · [Deployment](docs/deployment.md) · [iPhone Shortcut](docs/apple-shortcut.md) · [Development](docs/development.md)
@@ -72,7 +72,7 @@ Set up ixian on this machine for me. Prefer Docker Compose with compose.yaml in 
 - [Deployment & configuration](docs/deployment.md) — Docker, requirements, env vars, operations, CI.
 - [Apple Shortcut](docs/apple-shortcut.md) — install, usage, signing and release.
 - [Development & testing](docs/development.md) — architecture, Rust/Python/tear tests, benchmarks.
-- [Releases](https://github.com/zeromask1337/ixian/releases) · [Issues](https://github.com/zeromask1337/ixian/issues) · [yt-dlp docs](https://github.com/yt-dlp/yt-dlp#readme)
+- [Releases](https://github.com/zeromask-labs/ixian/releases) · [Issues](https://github.com/zeromask-labs/ixian/issues) · [yt-dlp docs](https://github.com/yt-dlp/yt-dlp#readme)
 
 ## Safety
 
